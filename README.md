@@ -91,14 +91,16 @@ scripts/makedk.sh <官方NDK目录> <LLVM安装目录> <输出目录>
 1. 以官方 r28b 为基础复制一份，保留官方目标侧文件；
 2. 删掉 `toolchains/llvm/prebuilt/linux-x86_64/bin` 里的 x86_64 ELF，
    但**保留 NDK 的 bash 包装脚本**；
-3. 把自编的 `bin/`、`lib/` 覆盖进去，补
+3. 把自编的 `bin/`、`lib/` 覆盖进去，删掉 `lib/` 顶层残留的 x86_64 宿主运行库
+   （`libc++.so`、`libLLVM.so` 之类，宿主工具是静态的用不到），补
    `clang->clang-19`、`ld.lld/lld-link/wasm-ld->lld`、`llvm-strip->llvm-objcopy`
    等符号链接，清掉悬空链接；
 4. 加 `prebuilt/linux-aarch64 -> linux-x86_64` 符号链接，AGP 和 CMake 两边的
    host tag 都能识别；
 5. 给 `build/tools/ndk_bin_common.sh`、`build/ndk-build` 补 `aarch64` 宿主分支；
 6. 修和 Termux 相关的 `CMAKE_HOST_SYSTEM_NAME == "Android"` 识别问题；
-7. 递归检查 `bin/`、`lib/`，出现 x86_64 ELF 就失败。
+7. 自检：`bin/`、`lib/` 顶层出现 x86_64 ELF 就失败，`bin/` 里出现动态链接的
+   宿主工具也失败（`sysroot/`、`lib/clang/` 里的 x86_64 目标库不算）。
 
 细节和完整坑位表见 [docs/packaging.md](docs/packaging.md)。
 产物按 `tar.xz` 发布，顶层目录由 `ARCHIVE_TOP` 决定，默认与输出目录同名。
