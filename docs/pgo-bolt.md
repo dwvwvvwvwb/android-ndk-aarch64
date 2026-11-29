@@ -1,51 +1,104 @@
 # PGO / BOLT：把慢掉的 25% 找回来
 
-现状是没有 PGO/BOLT 的自编 clang，比官方 NDK 里的 clang 慢约 25%。
-官方那 25% 主要是 PGO + BOLT + `-mcpu` 调优，不是代码差异。
+现状是没有 PGO/BOLT 的自编 clang，比官方 NDK 里的 clang 慢约 25%（体感数字，
+测法见文末）。官方那 25% 主要来自 PGO + BOLT + `-mcpu` 调优，不是代码差异。
 
-## 先分清优化对象
+结论先说：**PGO 值得做，而且全程不需要手机；BOLT 暂时别做。**
 
-- **PGO 优化的是编译器自己**（clang 内部热路径），不是被编译的项目。
-  profile 质量由**输入代码的语言特性分布**决定，与项目名关系不大。
-- 训练集应该是代表性 workload 的组合：LLVM、CDDA、模板/JSON 重的 C++ 项目
-  各编一遍，再 `llvm-profdata merge`。只训练一个仓库会略偏。
-- **BOLT 是布局优化器**（热函数/热块聚合、冷代码切分、跳转表重排），
-  与指令集无关，但与**具体二进制**绑定。
+## 一条硬约束：只能由 clang 编译
 
-## iterative PGO
+- 插桩阶段：LLVM 的 `LLVM_BUILD_INSTRUMENTED=IR` 展开成 `-fprofile-generate=<dir>`，
+  这是 **clang 专属**（GCC 没有这个 flag）。
+- 带 profile 阶段：`LLVM_PROFDATA_FILE` 在 `HandleLLVMOptions.cmake` 里会检查
+  `CMAKE_CXX_COMPILER_ID MATCHES "Clang"`，否则 **configure 阶段直接 FATAL_ERROR**。
 
-1. 用 `-fprofile-generate` 编 instrumented clang；
-2. 跑训练 workload，产出 `.profraw`；
-3. `llvm-profdata merge` 合成 `.profdata`；
-4. 用 `-fprofile-instr-use=...` 重编；
-5. 再采样，2–3 轮收敛，之后收益很小。
+也就是说 **`build-llvm-cross.sh` 用的 musl GCC 走不了 PGO**。要做 PGO，最终阶段得用
+宿主 clang 交叉到 `aarch64-linux-musl`（`scripts/pgo.sh` 就是这么做的），需要：
 
-采样 clang 自身时用 `-fprofile-update=atomic`：clang 是多线程的，默认的单线程
-计数器会丢数据，得到的 profile 会偏。
+- 宿主 clang（19 最好，与源码对齐）；
+- aarch64-linux-musl 的 sysroot（musl.cc 的 `aarch64-linux-musl-cross` 里有）；
+- 宿主 `llvm-tblgen` / `clang-tblgen`（tablegen 必须在宿主跑）；
+- `lld`（`-fuse-ld=lld`，比 GNU ld 省事）。
 
-**可跨机器、也可跨架构**：计数器在 IR 层按函数名 + 哈希对齐，x86_64 上采的
-clang profile 可以直接用于 aarch64 交叉编译；匹配不上的函数回退静态启发式，
-整体仍然赚。因此主力迭代可以在 PC 上跑，手机只做最后几个点的原生采样校准。
-决定 profile 质量的是 workload 和编译 flags（`-O2/-O3`、`-mcpu`）是否一致，
-不是采样机器的架构。
+## 为什么不需要手机
 
-## BOLT
+profile 是在 **IR 层**按「函数名 + CFG 哈希」记的，与机器码地址无关，所以
+**x86_64 上采的 clang profile 可以直接用于 aarch64 的构建**；匹配不上的函数回退到
+静态启发式，不影响可用性。
 
-- 硬约束：profile 与**具体二进制**绑定（build-id / 地址），x86 采的不能用
-  在 aarch64 二进制上；跨机器可以，但必须是同一个二进制。
-- 流程：PC 交叉编 → 在带 perf 的 aarch64 机器上
-  `perf record -e cycles:u -j any,u` → `perf2bolt` 出 `.fdata` →
-  回 PC 用 `llvm-bolt`（宿主工具需 `-DLLVM_TARGETS_TO_BUILD` 含 AArch64）。
-- Android 非 root 设备 `perf_event` 被禁。没有 perf 权限时用
-  `llvm-bolt -instrument`：生成打桩二进制，跑一次直接出 `.fdata`，
-  但只能在 aarch64 上执行。
-- 单次运行噪声大：多输入、多轮 `merge-fdata`；BOLT 后布局变了可以再采一轮，
-  通常第一轮收益最大。
+于是整条迭代链都在 PC 上：
 
-## 推荐组合
+```
+x86_64 插桩 clang ──跑训练──▶ .profraw ──merge──▶ profdata
+        ▲                                          │
+        └──── 用上一轮 profdata 重新插桩 ◀──────────┘   （迭代，1~2 轮就够）
+                                                    │
+                                    最终：clang 交叉到 aarch64，带 profdata
+```
 
-PC 交叉出静态 aarch64-musl clang/lld → PC 上做 x86_64 迭代 PGO → 手机侧采样
-做最后校准 → BOLT 等有了带 perf 的 aarch64 机器再做（可选末段）→ 用
-`-mcpu=native` 给目标机再挤一点。
+脚本：`scripts/pgo.sh`
 
-先别急着上 BOLT：PGO 那一步就能吃掉大部分差距。
+```sh
+export LLVM_SRC=~/src/llvm-project
+export SYSROOT=/opt/aarch64-linux-musl-cross/aarch64-linux-musl
+scripts/pgo.sh round --rounds 2     # 两轮采集（可中断，重跑会跳过已完成步骤）
+scripts/pgo.sh build --rounds 2     # 出 llvm-install-pgo
+scripts/pgo.sh status               # 看进度
+scripts/pgo.sh all --rounds 2 --dry-run   # 只打印命令，先对一遍参数
+```
+
+每个阶段落一个 `$WORK/stamp/*.done`，所以 4 小时的任务可以随时中断、第二天接着跑。
+第一次跑强烈建议先 `--dry-run` 把命令过一遍，尤其确认 `SYSROOT` / `GCC_TOOLCHAIN`。
+
+### 时间预算（x86_64，`-j$(nproc)` 量级）
+
+| 阶段 | 大致耗时 | 备注 |
+| --- | --- | --- |
+| 插桩编译 clang（每轮） | 15–25 min | 插桩后 codegen 变慢 |
+| 跑训练（每轮） | 10–40 min | 取决于 workload；默认语料约 10 min |
+| merge | 秒级 | |
+| 最终交叉构建 | 15–25 min | |
+| **合计（2 轮）** | **约 1.5–2.5 h** | 全自动，可挂着睡觉 |
+
+对比路线 B 在手机上 4 小时/轮，且中途不能干别的。
+
+## 训练语料
+
+决定收益的是 workload 的语言特性分布，不是项目名。默认 `training/corpus.sh`
+编译一批模板/STL/诊断密集的 C++；想更贴自己，用 `TRAIN=./my-workload.sh` 换成
+编译 CDDA 或你的项目（见 `training/README.md`）。
+
+采样时注意 `-fprofile-update=atomic` 之类的问题：clang 自身是多线程的，单线程计数器
+会丢数据。LLVM 的 `LLVM_BUILD_INSTRUMENTED=IR` 已经按官方发布流程配好，一般不用改。
+
+## BOLT：暂时不做
+
+- BOLT 的 profile 与**具体二进制**绑定（build-id / 地址），必须在 aarch64 上采；
+  Android 非 root 设备没有 `perf_event`，只能走 `llvm-bolt -instrument` 打桩后跑一次
+  —— 那一次得在手机上跑完整构建，正好是想避免的事。
+- 更关键：本包宿主工具是 **静态链接 musl** 二进制。BOLT 对完全静态的可执行文件
+  支持有限（重定位、跳转表处理都会有麻烦），不是加个 flag 就能过。
+- 结论：先把 PGO 做完（那一步就能吃掉大部分差距），BOLT 等有了带 perf 的
+  aarch64 机器、并且愿意处理静态二进制再说。
+
+真要试，顺序是：`makedk` 出包 → 在设备上 `perf record` 或 `-instrument` 采集 →
+回 PC 用 `llvm-bolt`（需 `-DLLVM_TARGETS_TO_BUILD` 含 AArch64）处理 `bin/clang` →
+替换后重新打包。这一步目前没有脚本，属于实验。
+
+## 怎么量「慢 25%」
+
+这个数字是体感，写进 README 前最好换成可复现的测法：
+
+```sh
+for i in 1 2 3; do
+  /usr/bin/time -f '%e s' <ndk>/toolchains/llvm/prebuilt/linux-x86_64/bin/clang \
+    -c big.cpp -o /dev/null -O2 -std=c++20
+done
+```
+
+比「编译器自己多快」更贴近实际的是**整包构建耗时**：拿 CDDA 或任一中等规模 C++
+工程，`ninja -j5` 跑三遍取中位数，官方 NDK 与自编包各一次。测的时候把
+`CLANG_VENDOR`、CMake 参数、`-mcpu` 都记下来，写进 `BUILD-INFO.txt` 旁边。
+
+官方还有 `-mcpu` 调优这一层：`-mcpu=native` 只能给目标机用，交叉构建里别加，
+否则产物在别的设备上会 SIGILL。

@@ -1,0 +1,163 @@
+#!/usr/bin/env bash
+#
+# pgo.sh 的离线冒烟测试。
+#
+# 不需要真 clang、不需要真 LLVM 源码、不需要交叉工具链：用假的 cmake / clang /
+# llvm-profdata 跑完整个阶段机，然后断言命令里带了哪些 flag、stamp 有没有按序落盘、
+# 续跑会不会重复干活。
+#
+# 用法: tests/pgo-smoke.sh      （KEEP=1 保留临时目录）
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+T=$(mktemp -d)
+trap 'rm -rf "$T"' EXIT
+[ "${KEEP:-0}" = "1" ] && { trap - EXIT; echo "临时目录: $T"; }
+
+PASS=0; FAIL=0
+ok()   { PASS=$((PASS + 1)); printf '  ok    %s\n' "$1"; }
+bad()  { FAIL=$((FAIL + 1)); printf '  FAIL  %s\n' "$1"; }
+check(){ if eval "$2"; then ok "$1"; else bad "$1"; fi; }
+say()  { printf '\n== %s\n' "$*"; }
+
+say "构造假工具链"
+
+BIN=$T/bin; mkdir -p "$BIN"
+export FAKE_LOG=$T/cmake.log; : > "$FAKE_LOG"
+
+# 假 clang / clang++：报自己是 clang 19；被要求 -o 时顺手 touch 一下；
+# 跑编译时往「构建目录/profiles」写一个假 .profraw（模拟插桩运行时）。
+cat > "$BIN/clang" <<'EOF'
+#!/usr/bin/env bash
+self=$(basename "$0")
+if [ "${1:-}" = "--version" ]; then echo "clang version 19.0.0 (fake)"; exit 0; fi
+out=""; prev=""
+for a in "$@"; do [ "$prev" = "-o" ] && out=$a; prev=$a; done
+profdir=$(cd "$(dirname "$0")/../profiles" 2>/dev/null && pwd || true)
+if [ -n "$profdir" ]; then : > "$profdir/$$-$RANDOM.profraw"; fi
+[ -n "$out" ] && : > "$out"
+exit 0
+EOF
+cp "$BIN/clang" "$BIN/clang++"
+
+# 假 gcc：测试「训练阶段必须是 clang」这条前置检查
+cat > "$BIN/gcc" <<'EOF'
+#!/bin/sh
+echo "gcc (Ubuntu 13.2.0) 13.2.0"; exit 0
+EOF
+
+printf '#!/bin/sh\nexit 0\n' > "$BIN/llvm-tblgen-19"
+printf '#!/bin/sh\nexit 0\n' > "$BIN/clang-tblgen-19"
+
+# 假 cmake：configure 时建出 bin/{clang,llvm-profdata}，--build 时按需 install
+cat > "$BIN/cmake" <<'EOF'
+#!/usr/bin/env bash
+echo "cmake $*" >> "$FAKE_LOG"
+args=("$@"); build=""; prefix=""; buildcmd=0
+for i in "${!args[@]}"; do
+  a=${args[$i]}
+  case $a in
+    -B)      build=${args[$((i + 1))]} ;;
+    --build) buildcmd=1; build=${args[$((i + 1))]} ;;
+    -DCMAKE_INSTALL_PREFIX=*) prefix=${a#*=} ;;
+  esac
+done
+if [ "$buildcmd" = 1 ]; then
+  [ -z "$prefix" ] && [ -f "$build/.fake-prefix" ] && prefix=$(cat "$build/.fake-prefix")
+  if printf '%s' "$*" | grep -q -- '--target install'; then
+    # 安全阀：prefix 为空或指向系统目录时绝不能写
+    case $prefix in
+      ""|/|/usr|/usr/*|/bin*|/lib*) echo "fake cmake: 拒绝写入 prefix='$prefix'" >&2; exit 1 ;;
+    esac
+    mkdir -p "$prefix/bin"
+    printf '#!/bin/sh\necho "clang version 19.0.0 (pgo)"\n' > "$prefix/bin/clang"
+    chmod +x "$prefix/bin/clang"
+  fi
+  exit 0
+fi
+[ -n "$build" ] || exit 0
+mkdir -p "$build/bin" "$build/profiles"
+echo -n "$prefix" > "$build/.fake-prefix"
+cat > "$build/bin/llvm-profdata" <<'INNER'
+#!/usr/bin/env bash
+# merge -o OUT IN...
+out=""; prev=""
+for a in "$@"; do [ "$prev" = "-o" ] && out=$a; prev=$a; done
+[ -n "$out" ] && printf 'FAKE-PROFDATA\n' > "$out"
+exit 0
+INNER
+chmod +x "$build/bin/llvm-profdata"
+cp "$(dirname "$0")/clang" "$build/bin/clang"
+cp "$(dirname "$0")/clang++" "$build/bin/clang++"
+chmod +x "$build/bin/"*
+EOF
+chmod +x "$BIN"/*
+
+# 假 LLVM 源码：只要 pgo.sh 用来自检的那几行字符串
+mkdir -p "$T/src/llvm/cmake/modules"
+echo 'project(LLVM C CXX)' > "$T/src/llvm/CMakeLists.txt"
+{
+  echo 'set(LLVM_BUILD_INSTRUMENTED OFF CACHE STRING "Build LLVM and tools with PGO instrumentation")'
+  echo 'message(FATAL_ERROR "LLVM_PROFDATA_FILE can only be specified when compiling with clang")'
+} > "$T/src/llvm/cmake/modules/HandleLLVMOptions.cmake"
+mkdir -p "$T/sysroot"
+
+export PATH="$BIN:$PATH"
+export LLVM_SRC=$T/src
+export WORK=$T/pgo
+export SYSROOT=$T/sysroot
+export HOST_CC=clang HOST_CXX=clang++
+export JOBS=2
+
+say "前置检查"
+if HOST_CC=gcc HOST_CXX=gcc WORK=$T/pgo-bad scripts/pgo.sh round > "$T/bad1.log" 2>&1; then
+  bad "训练阶段应该拒绝非 clang 编译器"
+else
+  grep -q '必须用 clang' "$T/bad1.log" && ok "训练阶段拒绝非 clang 编译器" \
+    || bad "拒绝了但没说清原因: $(tail -1 "$T/bad1.log")"
+fi
+if WORK=$T/pgo-bad2 SYSROOT='' scripts/pgo.sh build > "$T/bad2.log" 2>&1; then
+  bad "缺 SYSROOT 时应该拒绝"
+else
+  grep -q 'SYSROOT' "$T/bad2.log" && ok "缺 SYSROOT 时拒绝跑最终阶段" || bad "报错信息里没有 SYSROOT"
+fi
+
+say "第 1 轮"
+( cd "$ROOT" && scripts/pgo.sh round > "$T/r1.log" 2>&1 ) || { bad "round 失败"; tail -20 "$T/r1.log"; }
+N1=$(wc -l < "$FAKE_LOG")
+check "train-build-r1 stamp"     "[ -f \"$WORK/stamp/train-build-r1.done\" ]"
+check "train-run-r1 stamp"       "[ -f \"$WORK/stamp/train-run-r1.done\" ]"
+check "profdata-r1 stamp"        "[ -f \"$WORK/stamp/profdata-r1.done\" ]"
+check "round-1.profdata 非空"    "[ -s \"$WORK/profdata/round-1.profdata\" ]"
+check "插桩构建带了 LLVM_BUILD_INSTRUMENTED=IR" "grep -q 'LLVM_BUILD_INSTRUMENTED=IR' \"$FAKE_LOG\""
+check "第 1 轮没用 LLVM_PROFDATA_FILE"          "[ \"\$(head -n \"$N1\" \"$FAKE_LOG\" | grep -c LLVM_PROFDATA_FILE)\" = 0 ]"
+check "训练确实调用了插桩 clang（有 profraw）"   "ls \"$WORK\"/train-build-r1/profiles/*.profraw >/dev/null 2>&1"
+
+say "第 2 轮：用上一轮 profile 重新插桩"
+( cd "$ROOT" && scripts/pgo.sh round --rounds 2 > "$T/r2.log" 2>&1 ) || { bad "第二轮失败"; tail -20 "$T/r2.log"; }
+check "第 1 轮配置只跑了一次"                    "[ \"\$(grep -c 'cmake -G Ninja.*train-build-r1' \"$FAKE_LOG\")\" = 1 ]"
+check "第 2 轮构建吃了 round-1.profdata"         "grep -q 'LLVM_PROFDATA_FILE=.*round-1.profdata' \"$FAKE_LOG\""
+check "round-2.profdata 非空"                    "[ -s \"$WORK/profdata/round-2.profdata\" ]"
+
+say "最终构建"
+( cd "$ROOT" && scripts/pgo.sh build --rounds 2 > "$T/final.log" 2>&1 ) || { bad "build 失败"; tail -20 "$T/final.log"; }
+grep -q 'CMAKE_SYSTEM_PROCESSOR=aarch64' "$FAKE_LOG" && ok "交叉到 aarch64" || bad "交叉到 aarch64"
+check "编译器改为 clang（LLVM_PROFDATA_FILE 的硬要求）" "grep -q 'CMAKE_CXX_COMPILER=clang' \"$FAKE_LOG\""
+check "指定了 target triple"                     "grep -q 'CMAKE_CXX_COMPILER_TARGET=aarch64-linux-musl' \"$FAKE_LOG\""
+check "最终构建吃 round-2.profdata"              "grep -q 'LLVM_PROFDATA_FILE=.*round-2.profdata' \"$FAKE_LOG\""
+check "只装 toolchain（不装 libLLVM*.a）"          "grep -q 'LLVM_INSTALL_TOOLCHAIN_ONLY=ON' \"$FAKE_LOG\""
+check "有 install 产物"                          "[ -x \"$WORK/llvm-install-pgo/bin/clang\" ]"
+
+say "续跑与 dry-run"
+before=$(wc -l < "$FAKE_LOG")
+( cd "$ROOT" && scripts/pgo.sh build --rounds 2 >/dev/null 2>&1 ) || true
+check "重跑 build 不重复干活"                    "[ \"\$(wc -l < \"$FAKE_LOG\")\" = \"$before\" ]"
+( cd "$ROOT" && WORK=$T/pgo-dry scripts/pgo.sh round --dry-run >/dev/null 2>&1 )
+check "--dry-run 不落 stamp"                     "[ ! -d \"$T/pgo-dry/stamp\" ]"
+
+say "status"
+( cd "$ROOT" && scripts/pgo.sh status > "$T/status.log" 2>&1 ) || true
+check "status 列出了已完成阶段"                  "grep -q 'train-build-r1' \"$T/status.log\""
+
+printf '\n通过 %d 项，失败 %d 项\n' "$PASS" "$FAIL"
+[ "$FAIL" = 0 ] || exit 1

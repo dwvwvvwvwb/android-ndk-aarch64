@@ -1,0 +1,17 @@
+android-ndk-aarch64
+Copyright 2026 android-ndk-aarch64 contributors
+
+本仓库的脚本与文档以 Apache License 2.0 授权，全文见 LICENSE。
+
+发布产物（tar.xz）里包含三类内容，版权归属不同：
+
+1. 目标侧内容（sysroot、libc++、compiler-rt、CMake 脚本、ndk-build、simpleperf 等）
+   取自 Google 发布的 Android NDK r28b，版权归 The Android Open Source Project，
+   以 Apache License 2.0 授权。原始 NOTICE / NOTICE.toolchain 随包保留，未修改。
+
+2. 宿主工具（clang、lld、llvm-*）由 LLVM 源码编译，遵循
+   Apache License 2.0 with LLVM Exceptions。
+
+3. 打包脚本生成的 MISSING-TOOLS.txt、BUILD-INFO.txt 属于本仓库。
+
+本仓库只做宿主工具替换，不重新分发独立下载的 NDK 二进制。

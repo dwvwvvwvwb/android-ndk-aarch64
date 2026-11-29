@@ -34,17 +34,28 @@
 -DLLVM_ENABLE_PIC=OFF
 -DCMAKE_EXE_LINKER_FLAGS=-static
 -DLLVM_ENABLE_LTO=OFF
+-DLLVM_INSTALL_TOOLCHAIN_ONLY=ON
 ```
+
+`LLVM_INSTALL_TOOLCHAIN_ONLY=ON` 让 `install` 跳过 `libLLVM*.a`、头文件和 CMake
+配置——NDK 用不到，但默认会一起装，几百 MB。真缺东西时 `TOOLCHAIN_ONLY=0` 重来。
 
 `scripts/build-llvm-cross.sh` 已包含以上全部参数和完整性检查。
 
 ## 源码版本
 
 上游 llvm-project 提交 `3b5e7c83a6e226d5bd7ed2e9b67449b64812074c`
-（r28b 对应的 LLVM 19 基线）。`android.googlesource.com` 在国内常常不可达，
-所以没有 Android 的 cherry-pick；版本串里的
-`Android (13324770, +pgo, +bolt, +lto, +mlgo, based on r530567d)` 是
-`-DCLANG_VENDOR` 写进去的，保证和官方 NDK 的 `__clang_version__` 一致。
+（19.x 分支上的一个提交，2024-03）。`android.googlesource.com` 在国内常常不可达，
+所以没有 Android 的 cherry-pick。
+
+版本串的厂商字段用 `-DCLANG_VENDOR` 写，默认是
+`Android NDK r28b aarch64 repack`，可以用 `CLANG_VENDOR=...` 覆盖。
+
+早期版本这里照抄了官方的
+`Android (13324770, +pgo, +bolt, +lto, +mlgo, based on r530567d)`，现在已经改掉：
+本包 `LLVM_ENABLE_LTO=OFF`、没有 PGO/BOLT/MLGO，源码也不是 `r530567d`，
+把这三件事写进版本串是假的。有些构建系统会解析 `+lto`/`+bolt` 来决定链接策略，
+被误导就会出难查的问题。AGP 的 `ndkVersion` 匹配读 `source.properties`，不受影响。
 
 ## 交叉编译时容易踩的点
 

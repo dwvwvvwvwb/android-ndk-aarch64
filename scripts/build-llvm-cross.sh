@@ -10,7 +10,7 @@
 #   3. llvm-project 源码，提交建议 3b5e7c83a6e226d5bd7ed2e9b67449b64812074c。
 #
 # 用法: build-llvm-cross.sh [llvm-project 源码目录]
-# 环境变量: SRC BUILD PREFIX JOBS CROSS_PREFIX TARGETS
+# 环境变量: SRC BUILD PREFIX JOBS CROSS_PREFIX TARGETS TOOLCHAIN_ONLY
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -21,6 +21,12 @@ PREFIX=${PREFIX:-$ROOT/llvm-install}
 JOBS=${JOBS:-$(nproc)}
 CROSS_PREFIX=${CROSS_PREFIX:-}
 TARGETS=${TARGETS:-AArch64;ARM;X86;RISCV;WebAssembly}
+# 1 = 不安装 libLLVM*.a、头文件、CMake 配置（NDK 用不到，能省几百 MB）
+# 如果之后发现缺某个 .a 或头文件，设 TOOLCHAIN_ONLY=0 重来
+TOOLCHAIN_ONLY=${TOOLCHAIN_ONLY:-1}
+# 版本串里的厂商字段。官方是 "Android (13324770, +pgo, +bolt, +lto, +mlgo, ...)"，
+# 但那描述的是官方那份二进制；本包没做 PGO/BOLT/LTO，照抄会误导解析版本串的构建系统。
+VENDOR=${CLANG_VENDOR:-Android NDK r28b aarch64 repack}
 
 LLVM_SRC=$SRC/llvm
 [ -f "$LLVM_SRC/CMakeLists.txt" ] || {
@@ -68,6 +74,7 @@ cmake -G Ninja -S "$LLVM_SRC" -B "$BUILD" \
   -DLLVM_TARGETS_TO_BUILD="$TARGETS" \
   -DLLVM_TARGET_ARCH=AArch64 \
   -DBUILD_SHARED_LIBS=OFF \
+  -DLLVM_INSTALL_TOOLCHAIN_ONLY="$TOOLCHAIN_ONLY" \
   -DLLVM_BUILD_STATIC=ON \
   -DLLVM_ENABLE_PIC=OFF \
   -DLLVM_ENABLE_LTO=OFF \
@@ -92,7 +99,7 @@ cmake -G Ninja -S "$LLVM_SRC" -B "$BUILD" \
   -DCLANG_BUILD_TESTS=OFF \
   -DCLANG_ENABLE_ARCMT=OFF \
   -DLLVM_PARALLEL_LINK_JOBS=1 \
-  -DCLANG_VENDOR="Android (13324770, +pgo, +bolt, +lto, +mlgo, based on r530567d)" \
+  -DCLANG_VENDOR="$VENDOR" \
   -DCLANG_REPOSITORY_STRING="https://android.googlesource.com/toolchain/llvm-project" \
   -DBUG_REPORT_URL="https://github.com/android-ndk/ndk/issues" \
   -DLLVM_VERSION_SUFFIX=""

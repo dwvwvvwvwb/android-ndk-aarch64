@@ -1,139 +1,304 @@
 #!/usr/bin/env bash
+#
 # 把自编译的 LLVM 装进官方 NDK 骨架，产出一个解包即用的 aarch64 NDK。
 #
 # 用法: makedk.sh <官方NDK目录> <LLVM安装目录> <输出NDK目录>
-# 环境变量: PACKAGE=0 跳过打 tar.xz；PREBUILT 宿主目录名，默认 linux-x86_64
+#
+# 环境变量:
+#   PACKAGE=0        跳过打 tar.xz（只出目录）
+#   PREBUILT=...     宿主 prebuilt 目录名，默认 linux-x86_64（故意不改名，见 docs/packaging.md）
+#   ARCHIVE_TOP=...  tar 顶层目录名，默认与输出目录同名
+#   STRIP_EXTRA=0    保留 NDK 用不到的 LLVM 内部工具（opt / llc / llvm-tblgen ...）
+#
+# 退出码: 0 成功；非 0 表示输入或自检有问题，此时不要发布产物。
 set -euo pipefail
 
-if [ $# -lt 3 ]; then
-  sed -n '2,8p' "$0" >&2
-  exit 1
-fi
+PROG=$(basename "$0")
+die() { echo "[$PROG] 错误: $*" >&2; exit 1; }
+say() { printf '\n== %s\n' "$*"; }
 
-SRC=$(cd "$1" && pwd)
-INST=$(cd "$2" && pwd)
-DST=$3
+[ $# -ge 3 ] || {
+  sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'
+  exit 1
+}
+
+SRC=$(cd "$1" 2>/dev/null && pwd) || die "官方 NDK 目录不存在: $1"
+INST=$(cd "$2" 2>/dev/null && pwd) || die "LLVM 安装目录不存在: $2"
+DST=$(realpath -m "$3")
 PACKAGE=${PACKAGE:-1}
 PREL=${PREBUILT:-linux-x86_64}
 ARCHIVE_TOP=${ARCHIVE_TOP:-$(basename "$DST")}
+STRIP_EXTRA=${STRIP_EXTRA:-1}
 
-[ -f "$SRC/source.properties" ] || { echo "不是 NDK 目录: $SRC" >&2; exit 1; }
-[ -d "$INST/bin" ] || { echo "LLVM 安装目录里没有 bin/: $INST" >&2; exit 1; }
-[ -x "$INST/bin/clang" ] || { echo "找不到 $INST/bin/clang" >&2; exit 1; }
+# ---------------------------------------------------------------- 输入校验
 
-echo "== 0) 复制官方骨架到 $DST"
+[ -f "$SRC/source.properties" ] || die "不是 NDK 目录（缺 source.properties）: $SRC"
+[ -d "$INST/bin" ]              || die "LLVM 安装目录里没有 bin/: $INST"
+[ -x "$INST/bin/clang" ]        || die "找不到可执行的 $INST/bin/clang"
+[ -d "$SRC/toolchains/llvm/prebuilt/$PREL/bin" ] \
+  || die "官方 NDK 里没有 toolchains/llvm/prebuilt/$PREL/bin（要用官方 linux 版骨架）"
+
+# 输出目录保护：这里一旦 rm -rf 不可逆
+case $DST in
+  /|"$HOME"|"$HOME"/*) die "拒绝把输出目录设为 $DST" ;;
+esac
+[ "$DST" != "$SRC" ] && [ "$DST" != "$INST" ] || die "输出目录不能与输入目录相同"
+case "$SRC"  in "$DST"/*) die "输出目录 $DST 包含了输入 NDK $SRC" ;; esac
+case "$INST" in "$DST"/*) die "输出目录 $DST 包含了 LLVM 安装目录 $INST" ;; esac
+
+# ---------------------------------------------------------------- ELF 工具
+
+is_elf() { [ "$(head -c4 "$1" 2>/dev/null | od -An -tx1 | tr -d ' \n')" = "7f454c46" ]; }
+
+elf_machine() {  # 读 e_machine（偏移 18，2 字节小端，ELF32/ELF64 同位置）
+  local m
+  m=$(od -An -tx1 -j18 -N2 "$1" 2>/dev/null | tr -d ' \n') || { echo unknown; return; }
+  case $m in
+    3e00) echo x86_64 ;;
+    b700) echo aarch64 ;;
+    0300) echo i386 ;;
+    *)    echo "other:$m" ;;
+  esac
+}
+
+# 只删“确实是 x86_64 ELF”的文件；aarch64 ELF、脚本、.a 存档、符号链接都留着
+rm_x86_64_elfs() {
+  local f n=0
+  for f in "$@"; do
+    [ -f "$f" ] && [ ! -L "$f" ] || continue
+    is_elf "$f" || continue
+    [ "$(elf_machine "$f")" = x86_64 ] || continue
+    rm -f "$f"; n=$((n + 1))
+  done
+  echo "  删除 $n 个 x86_64 ELF"
+}
+
+list_dir() { ( cd "$1" 2>/dev/null && ls -A ) | sort; }
+
+# ---------------------------------------------------------------- 0) 复制骨架
+
+say "0) 复制官方骨架到 $DST"
 rm -rf "$DST"
 mkdir -p "$DST"
 cp -a "$SRC/." "$DST/"
 
-cd "$DST/toolchains/llvm/prebuilt/$PREL"
+PREB=$DST/toolchains/llvm/prebuilt/$PREL
+[ -d "$PREB" ] || die "复制后找不到 $PREB"
 
-echo "== 1) 删除 x86_64 宿主可执行文件（保留 bash 包装脚本与符号链接）"
-for f in bin/*; do
-  [ -f "$f" ] && [ ! -L "$f" ] || continue
-  if head -c4 "$f" | od -An -tx1 | grep -q "7f 45 4c 46"; then rm -f "$f"; fi
+# 替换之前先记下官方清单，最后用来生成 MISSING-TOOLS.txt
+TMPD=$(mktemp -d)
+trap 'rm -rf "$TMPD"' EXIT
+list_dir "$PREB/bin"                 > "$TMPD/bin.orig"
+list_dir "$DST/prebuilt/$PREL/bin"   > "$TMPD/pre.orig"
+list_dir "$DST/shader-tools/$PREL"   > "$TMPD/shader.orig"
+
+cd "$PREB"
+
+# ---------------------------------------------------------------- 1) 清掉宿主 x86_64 工具
+
+say "1) 删除 toolchains 里的 x86_64 宿主可执行文件（bash 包装脚本与符号链接保留）"
+# shellcheck disable=SC2086
+rm_x86_64_elfs bin/*
+
+# ---------------------------------------------------------------- 2) 装入自编工具
+
+say "2) 安装自编译工具到 bin/ 并补齐符号链接"
+find bin -xtype l -delete                        # 官方留下的悬空链接先清掉
+cp -a --remove-destination "$INST/bin/." bin/    # --remove-destination: 不顺着旧链接写到别处
+
+# 这些链接官方包里有，但 LLVM 的 install 规则不一定都给（或已被第 1 步删掉）
+ensure_link() {  # $1=链接名 $2=目标
+  [ -e "bin/$2" ] || return 0
+  [ -e "bin/$1" ] && return 0
+  ln -s "$2" "bin/$1"
+  echo "  link bin/$1 -> $2"
+}
+for pair in "clang-19 clang" "clang++-19 clang" "clang++ clang" \
+            "ld.lld lld" "ld64.lld lld" "lld-link lld" "wasm-ld lld" \
+            "llvm-strip llvm-objcopy" "llvm-addr2line llvm-symbolizer"; do
+  # shellcheck disable=SC2086
+  ensure_link $pair
 done
 
-echo "== 2) 安装自编译工具"
-find bin -xtype l -delete
-cp -a --remove-destination "$INST/bin/." bin/
+# 没编进来的组件：把残留的包装脚本一起删掉，免得报“找不到 clang-tidy”这种莫名其妙的错
+for stale in clang-tidy clang-tidy.sh clangd lldb lldb.sh lldb-server lldb-argdumper \
+             llvm-bolt merge-fdata; do
+  [ -e "bin/$stale" ] && { rm -f "bin/$stale"; echo "  rm bin/$stale"; }
+done
 
-echo "== 3) 删除宿主侧共享库，保留目标侧内容"
-# prebuilt/lib 顶层的 libc++.so / libLLVM.so 之类都是 x86_64 宿主运行库，
-# 在 aarch64 上加载不了。宿主工具是静态的，不需要它们。
-# sysroot/ 与 lib/clang/ 里的是目标侧内容（各 ABI 的 sysroot、运行时），不动。
+# NDK 构建流程用不到的 LLVM 内部工具，留着只是变大
+if [ "$STRIP_EXTRA" = "1" ]; then
+  for t in llvm-tblgen clang-tblgen opt llc llvm-mc llvm-diff llvm-bcanalyzer \
+           bugpoint llvm-rtdyld llvm-jitlink llvm-jitlink-executor llvm-c-test; do
+    rm -f "bin/$t" 2>/dev/null || true
+  done
+fi
+
+# ---------------------------------------------------------------- 3) lib
+
+say "3) 覆盖 lib/ 并删除宿主侧共享库（sysroot、lib/clang 里的目标侧内容不动）"
 if [ -d "$INST/lib" ]; then
   cp -a --remove-destination "$INST/lib/." lib/
 fi
-for f in lib/*; do
-  [ -f "$f" ] || continue
-  if head -c4 "$f" | od -An -tx1 | grep -q "7f 45 4c 46"; then rm -f "$f"; fi
-done
+# shellcheck disable=SC2086
+rm_x86_64_elfs lib/*          # 只查顶层：libc++.so / libLLVM.so 这类宿主运行库
 find lib -maxdepth 1 -xtype l -delete
 rm -rf lib/liblldb* lib/libear lib/libscanbuild lib/python3.* 2>/dev/null || true
+[ -d lib/clang ] || echo "  警告: lib/clang 不存在，clang 找不到资源目录" >&2
 
-echo "== 4) 平台别名、python3 转发、多入口宿主识别补丁"
-cd ../..
-[ -e "prebuilt/linux-aarch64" ] || ln -s "$PREL" "prebuilt/linux-aarch64"
-rm -rf "prebuilt/$PREL/python3"
-mkdir -p "prebuilt/$PREL/python3/bin"
-printf '#!/bin/sh\nexec python3 "$@"\n' > "prebuilt/$PREL/python3/bin/python3"
-chmod +x "prebuilt/$PREL/python3/bin/python3"
+# ---------------------------------------------------------------- 4) 宿主识别
 
-cd "$DST"
-if ! grep -q 'aarch64) HOST_ARCH=aarch64' build/tools/ndk_bin_common.sh; then
-  sed -i 's/^  arm64) HOST_ARCH=arm64;;/  aarch64) HOST_ARCH=aarch64;;\n  arm64) HOST_ARCH=arm64;;/' \
-    build/tools/ndk_bin_common.sh
+say "4) 平台别名、python3 转发、宿主架构分支"
+cd "$DST/toolchains/llvm/prebuilt"
+[ -e "linux-aarch64" ] || ln -s "$PREL" "linux-aarch64"   # AGP / CMake 两边的 host tag 都认
+echo "  link toolchains/llvm/prebuilt/linux-aarch64 -> $PREL"
+
+rm -rf "$PREL/python3"
+mkdir -p "$PREL/python3/bin"
+printf '#!/bin/sh\nexec python3 "$@"\n' > "$PREL/python3/bin/python3"
+chmod +x "$PREL/python3/bin/python3"
+
+# ndk_bin_common.sh：补 aarch64 分支。官方只有 arm64（会拼出 linux-arm64），
+# 没有 aarch64，而 Linux 内核报的是 aarch64。
+COMMON="$DST/build/tools/ndk_bin_common.sh"
+[ -f "$COMMON" ] || die "缺 build/tools/ndk_bin_common.sh，官方骨架不完整"
+if grep -q 'aarch64) HOST_ARCH=aarch64' "$COMMON"; then
+  echo "  ndk_bin_common.sh 已含 aarch64 分支"
+elif grep -qE '^[[:space:]]*arm64\) HOST_ARCH=arm64;;' "$COMMON"; then
+  sed -i 's/^\([[:space:]]*\)arm64) HOST_ARCH=arm64;;/\1aarch64) HOST_ARCH=aarch64;;\n\1arm64) HOST_ARCH=arm64;;/' "$COMMON"
+  echo "  patched ndk_bin_common.sh"
+else
+  die "ndk_bin_common.sh 里找不到 'arm64) HOST_ARCH=arm64;;' 锚点（上游可能改过），未打补丁"
 fi
-grep -q 'aarch64) HOST_ARCH=aarch64' build/tools/ndk_bin_common.sh \
-  && echo "patched ndk_bin_common.sh"
 
-python3 - "$DST/build/ndk-build" <<'PY'
-import sys
-p = sys.argv[1]
-s = open(p).read()
-anchor = 'PROGDIR=$(dirname "$0")'
-add = '''
-if [ -z "$HOST_ARCH" ]; then
-  case "$(uname -m)" in
-    aarch64) HOST_ARCH=aarch64; export HOST_ARCH ;;
-  esac
-fi
-'''
-if 'HOST_ARCH=aarch64' not in s:
-    if anchor not in s:
-        sys.exit("ndk-build 里找不到锚点，未打补丁: %s" % p)
-    s = s.replace(anchor, anchor + add, 1)
-    open(p, 'w').write(s)
-print('patched ndk-build')
-PY
-
-echo "== 5) Termux: CMAKE_HOST_SYSTEM_NAME 报 Android 时的宿主识别"
-# 官方脚本只认 Linux/Darwin/Windows；在 Termux 里 CMAKE_HOST_SYSTEM_NAME 是
-# Android，导致 ANDROID_HOST_TAG 为空、编译器路径退化成 prebuilt/bin/clang。
-for f in build/cmake/android.toolchain.cmake build/cmake/android-legacy.toolchain.cmake; do
-  if [ -f "$f" ]; then
-    sed -i -E 's/STREQUAL "Linux"/MATCHES "Linux|Android"/g; s/STREQUAL Linux/MATCHES "Linux|Android"/g' "$f"
-    grep -q 'MATCHES "Linux|Android"' "$f" && echo "patched $f"
-  else
-    echo "警告: 缺少 $f，跳过 Termux 宿主识别补丁" >&2
+# Termux：CMAKE_HOST_SYSTEM_NAME 是 Android，官方只认 Linux/Darwin/Windows，
+# 于是 ANDROID_HOST_TAG 为空、编译器路径退化成 prebuilt/bin/clang。
+# 注意实际写法是 `STREQUAL Linux`（不带引号），两种写法都替换。
+for f in "$DST/build/cmake/android.toolchain.cmake" "$DST/build/cmake/android-legacy.toolchain.cmake"; do
+  rel=${f#"$DST"/}
+  [ -f "$f" ] || { echo "  警告: 缺少 $rel，跳过 Termux 补丁" >&2; continue; }
+  if grep -q 'MATCHES "Linux|Android"' "$f"; then
+    echo "  $rel 已打过 Termux 补丁"
+    continue
   fi
+  sed -i -E 's/STREQUAL "Linux"/MATCHES "Linux|Android"/g; s/STREQUAL Linux/MATCHES "Linux|Android"/g' "$f"
+  grep -q 'MATCHES "Linux|Android"' "$f" \
+    || die "$rel 补丁未生效（上游可能改了宿主判定写法，需要人工确认）"
+  echo "  patched $rel"
 done
 
-echo "== 6) 自检：宿主工具必须是静态链接"
-for f in bin/*; do
-  [ -f "$f" ] || continue
-  [ "$(head -c4 "$f" | od -An -tx1 | tr -d ' \n')" = "7f454c46" ] || continue
-  if ldd "$f" >/dev/null 2>&1; then
-    echo "$f 是动态链接，缺 aarch64 运行库会跑不起来" >&2
-    exit 1
-  fi
-done
+# ---------------------------------------------------------------- 5) 外层宿主目录
 
-echo "== 7) 自检：prebuilt 的 bin/ 与 lib/ 顶层不能残留 x86_64 ELF"
-# 注意只查顶层：sysroot/ 和 lib/clang/ 里本来就有 x86_64-linux-android
-# 目标 ABI 的运行库，那是官方目标侧内容，不算宿主残留。
+say "5) 清理外层 prebuilt 与 shader-tools 里的 x86_64 二进制"
+# 这两处不在 toolchains 下，以前的版本漏了，在 aarch64 上会 exec format error：
+#   prebuilt/<host>/bin/{make,yasm,vsyasm,ytasm}   -> 删掉。删了 make 之后
+#     ndk-build 才会稳定回退到系统的 make（见 docs/packaging.md 的说明）。
+#   shader-tools/<host>/{glslc,spirv-*}            -> 删掉，Vulkan/GLSL 用，NDK 构建不依赖。
+# prebuilt 下的 *.pyz 是与架构无关的 python zipapp，必须保留（ndk-stack / ndk-gdb 靠它）。
+if [ -d "$DST/prebuilt/$PREL/bin" ]; then
+  ( cd "$DST/prebuilt/$PREL/bin" && rm_x86_64_elfs ./* )
+fi
+if [ -d "$DST/shader-tools/$PREL" ]; then
+  ( cd "$DST/shader-tools/$PREL" && rm_x86_64_elfs ./* )
+fi
+
+# ---------------------------------------------------------------- 6) 自检
+
+say "6) 自检：宿主工具必须全是 aarch64 且静态链接"
 BAD=0
-for f in bin/* lib/*; do
-  [ -f "$f" ] || continue
-  [ "$(head -c4 "$f" | od -An -tx1 | tr -d ' \n')" = "7f454c46" ] || continue
-  # ELF e_machine 在偏移 18，x86_64 是 0x003e（小端 3e 00）
-  [ "$(od -An -tx1 -j18 -N2 "$f" | tr -d ' \n')" = "3e00" ] || continue
-  echo "x86_64 ELF: $f" >&2
-  BAD=1
+for f in bin/*; do
+  [ -f "$f" ] && [ ! -L "$f" ] || continue
+  is_elf "$f" || continue
+  if [ "$(elf_machine "$f")" != aarch64 ]; then
+    echo "  非 aarch64: $f（$(elf_machine "$f")）" >&2; BAD=1; continue
+  fi
+  if ldd "$f" >/dev/null 2>&1; then
+    echo "  动态链接: $f（缺 aarch64 运行库会跑不起来）" >&2; BAD=1
+  fi
 done
-[ "$BAD" = "0" ] || exit 1
-echo "no x86_64 ELF in prebuilt bin/ and lib/"
+[ "$BAD" = 0 ] || die "第 6 步自检失败"
 
-echo "== 完成: $DST"
+say "7) 自检：宿主目录顶层不能残留 x86_64 ELF"
+BAD=0
+for dir in "$PREB/bin" "$PREB/lib" "$DST/prebuilt/$PREL/bin" "$DST/shader-tools/$PREL"; do
+  [ -d "$dir" ] || continue
+  for f in "$dir"/*; do
+    [ -f "$f" ] && [ ! -L "$f" ] || continue
+    is_elf "$f" || continue
+    if [ "$(elf_machine "$f")" = x86_64 ]; then
+      echo "  x86_64 ELF: ${f#"$DST"/}" >&2; BAD=1
+    fi
+  done
+done
+[ "$BAD" = 0 ] || die "第 7 步自检失败"
+echo "  clean"
+
+# ---------------------------------------------------------------- 8) 对账 + 元信息
+
+say "8) 生成 MISSING-TOOLS.txt（与官方包逐项对照）"
+cd "$DST"
+{
+  echo "# 本包与官方 android-ndk-r28b（linux-x86_64）的宿主工具差异"
+  echo "# 生成时间: $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+  echo "# 由 scripts/makedk.sh 自动生成，随包发布，方便核对「到底少了什么」。"
+  echo "#"
+  echo "# 「缺少」= 官方有、本包没有。要不要在意，先看该工具在你的构建里是否真被调用："
+  echo "#   lldb / clangd / clang-tidy  -> IDE 与原生调试，Gradle 构建不需要"
+  echo "#   llvm-bolt / merge-fdata     -> PGO/BOLT 后处理，本包没做 BOLT"
+  echo "#   yasm                        -> 编译 x86 汇编（ffmpeg 之类），aarch64 宿主用不到"
+  echo "#   glslc / spirv-*             -> Vulkan/GLSL 编译，NDK 构建流程不依赖"
+
+  echo
+  echo "## toolchains/llvm/prebuilt/$PREL/bin 缺少"
+  list_dir "$PREB/bin" > "$TMPD/bin.cur"
+  miss=$(comm -23 "$TMPD/bin.orig" "$TMPD/bin.cur")
+  if [ -z "$miss" ]; then echo "  （无）"; else printf '  %s\n' $miss; fi
+
+  echo
+  echo "## bin/ 里多出来的工具（官方没有，一般可忽略）"
+  extra=$(comm -13 "$TMPD/bin.orig" "$TMPD/bin.cur")
+  if [ -z "$extra" ]; then echo "  （无）"; else printf '  %s\n' $extra; fi
+
+  echo
+  echo "## prebuilt/$PREL/bin 缺少"
+  list_dir "$DST/prebuilt/$PREL/bin" > "$TMPD/pre.cur"
+  miss=$(comm -23 "$TMPD/pre.orig" "$TMPD/pre.cur")
+  if [ -z "$miss" ]; then echo "  （无）"; else printf '  %s\n' $miss; fi
+
+  echo
+  echo "## shader-tools/$PREL 缺少"
+  list_dir "$DST/shader-tools/$PREL" > "$TMPD/shader.cur"
+  miss=$(comm -23 "$TMPD/shader.orig" "$TMPD/shader.cur")
+  if [ -z "$miss" ]; then echo "  （无）"; else printf '  %s\n' $miss; fi
+} > MISSING-TOOLS.txt
+echo "  -> $DST/MISSING-TOOLS.txt"
+
+CLANGV=$("$PREB/bin/clang" --version 2>/dev/null | head -1 || echo '无法执行')
+cat > BUILD-INFO.txt <<EOF
+Android NDK $(sed -n 's/^Pkg.Revision *= *//p' source.properties)
+宿主架构: aarch64（静态链接 musl 宿主工具）
+prebuilt 目录: $PREL（另加 linux-aarch64 -> $PREL 符号链接）
+LLVM 安装来源: $INST
+构建时间: $(date -u '+%Y-%m-%dT%H:%M:%SZ')
+clang: $CLANGV
+目标侧内容: 取自 Google 官方包，未修改
+宿主工具差异: 见 MISSING-TOOLS.txt
+EOF
+echo "  -> $DST/BUILD-INFO.txt"
+
+# ---------------------------------------------------------------- 9) 打包
+
 grep '^Pkg.Revision' source.properties || true
 
 if [ "$PACKAGE" = "1" ]; then
+  say "9) 打包 tar.xz（顶层目录 $ARCHIVE_TOP）"
   OUTTAR="$(dirname "$DST")/$ARCHIVE_TOP.tar.xz"
-  echo "== 打包 $OUTTAR (顶层目录 $ARCHIVE_TOP)"
-  tar -C "$(dirname "$DST")" --transform "s,^$(basename "$DST"),${ARCHIVE_TOP}," -cf - "$(basename "$DST")" \
-    | xz -T0 -9 > "$OUTTAR"
-  echo "MD5  $(md5sum "$OUTTAR" | cut -d' ' -f1)  $(du -h "$OUTTAR" | cut -f1)"
-  echo "SHA256 $(sha256sum "$OUTTAR" | cut -d' ' -f1)"
+  tar -C "$(dirname "$DST")" --transform "s,^$(basename "$DST"),${ARCHIVE_TOP}," \
+      -cf - "$(basename "$DST")" | xz -T0 -9 > "$OUTTAR"
+  ( cd "$(dirname "$OUTTAR")" && sha256sum "$(basename "$OUTTAR")" > "$(basename "$OUTTAR").sha256" )
+  echo "  大小 $(du -h "$OUTTAR" | cut -f1)"
+  cat "$OUTTAR.sha256" | sed 's/^/  /'
 fi
+
+say "完成: $DST"
 echo "MAKENDK_OK $DST"

@@ -1,0 +1,32 @@
+name: ci
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: bash 语法检查
+        run: |
+          for f in scripts/*.sh tests/*.sh training/*.sh; do
+            echo "bash -n $f"
+            bash -n "$f"
+          done
+
+      - name: shellcheck
+        run: shellcheck -S warning scripts/*.sh tests/*.sh training/*.sh
+
+  smoke:
+    # 两个离线冒烟测试：都用假工具，不需要真 NDK / aarch64 / LLVM 源码
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 打包逻辑冒烟测试
+        run: bash tests/makedk-smoke.sh
+      - name: PGO 编排冒烟测试
+        run: bash tests/pgo-smoke.sh

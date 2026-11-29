@@ -3,7 +3,7 @@
 # 这条路线是历史路线，慢且依赖 zig 的自定义链接器；有条件请用 build-llvm-cross.sh。
 #
 # 用法: build-llvm-native.sh [llvm-project 源码目录]
-# 环境变量: SRC BUILD PREFIX JOBS CC CXX TARGETS
+# 环境变量: SRC BUILD PREFIX JOBS CC CXX TARGETS TOOLCHAIN_ONLY
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -15,6 +15,8 @@ JOBS=${JOBS:-3}
 CC=${CC:-cc}
 CXX=${CXX:-c++}
 TARGETS=${TARGETS:-AArch64;ARM;X86;RISCV;WebAssembly}
+TOOLCHAIN_ONLY=${TOOLCHAIN_ONLY:-1}
+VENDOR=${CLANG_VENDOR:-Android NDK r28b aarch64 repack}
 
 LLVM_SRC=$SRC/llvm
 [ -f "$LLVM_SRC/CMakeLists.txt" ] || {
@@ -46,6 +48,7 @@ cmake -G Ninja -S "$LLVM_SRC" -B "$BUILD" \
   -DLLVM_ENABLE_MODULES=OFF \
   -DLLVM_ENABLE_ASSERTIONS=OFF \
   -DBUILD_SHARED_LIBS=OFF \
+  -DLLVM_INSTALL_TOOLCHAIN_ONLY="$TOOLCHAIN_ONLY" \
   -DLLVM_BUILD_LLVM_DYLIB=OFF \
   -DLLVM_LINK_LLVM_DYLIB=OFF \
   -DLLVM_INCLUDE_TESTS=OFF \
@@ -59,7 +62,7 @@ cmake -G Ninja -S "$LLVM_SRC" -B "$BUILD" \
   -DCLANG_BUILD_TESTS=OFF \
   -DCLANG_ENABLE_ARCMT=OFF \
   -DLLVM_PARALLEL_LINK_JOBS=1 \
-  -DCLANG_VENDOR="Android (13324770, +pgo, +bolt, +lto, +mlgo, based on r530567d)" \
+  -DCLANG_VENDOR="$VENDOR" \
   -DCLANG_REPOSITORY_STRING="https://android.googlesource.com/toolchain/llvm-project" \
   -DBUG_REPORT_URL="https://github.com/android-ndk/ndk/issues" \
   -DLLVM_VERSION_SUFFIX=""

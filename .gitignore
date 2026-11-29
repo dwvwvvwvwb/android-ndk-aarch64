@@ -6,6 +6,9 @@
 /ndk-r28b/
 /ndk-r28b-*/
 /.cache/
+/pgo-work/
+*.profraw
+*.profdata
 llvm-project*/
 zig-cc/
 *.tar.xz

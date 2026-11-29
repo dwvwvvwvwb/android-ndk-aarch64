@@ -1,0 +1,263 @@
+#!/usr/bin/env bash
+#
+# 迭代 PGO：把「插桩编译 → 跑训练 → 合并 profile → 带 profile 重编」做成可续跑的一串步骤。
+#
+# 全程在 x86_64 PC 上跑，不需要手机：
+#   训练阶段用 x86_64 的 clang（跑得快），最终阶段用宿主的 clang 交叉到 aarch64。
+#   profile 在 IR 层按函数名 + CFG 哈希匹配，可以跨架构复用，所以 x86 上采的
+#   profile 能直接喂给 aarch64 的构建。
+#
+# 用法:
+#   scripts/pgo.sh status                    看进度（哪一步已完成）
+#   scripts/pgo.sh round --rounds 2          跑 2 轮采集（第 2 轮用第 1 轮的 profile 插桩）
+#   scripts/pgo.sh build                     用现有 profile 编最终 aarch64 版
+#   scripts/pgo.sh all --rounds 2            连起来跑
+#
+# 通用选项: --dry-run 只打印命令不执行
+#
+# 环境变量:
+#   LLVM_SRC=<llvm-project 目录>   必填
+#   WORK=./pgo-work                工作目录（中间产物、profile、stamp 都在这里）
+#   JOBS=$(nproc)                  并行度
+#   TRAIN=training/corpus.sh       训练脚本（会被 source 到 PATH 里带插桩 clang 的环境）
+#   HOST_CC=clang HOST_CXX=clang++ 训练阶段编译器，必须是 clang
+#   TARGET_TRIPLE=aarch64-linux-musl
+#   SYSROOT=<musl-cross 的 aarch64-linux-musl 目录>   最终阶段交叉用
+#   GCC_TOOLCHAIN=<musl-cross 根目录>                 找 target 的 libstdc++.a 用
+#
+# 每个阶段完成会写 $WORK/stamp/<名字>.done，中断后重跑同一命令会跳过已完成部分。
+set -euo pipefail
+
+PROG=$(basename "$0")
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+WORK=${WORK:-$ROOT/pgo-work}
+JOBS=${JOBS:-$(nproc 2>/dev/null || echo 4)}
+TRAIN=${TRAIN:-$ROOT/training/corpus.sh}
+HOST_CC=${HOST_CC:-clang}
+HOST_CXX=${HOST_CXX:-clang++}
+TARGET_TRIPLE=${TARGET_TRIPLE:-aarch64-linux-musl}
+SYSROOT=${SYSROOT:-}
+GCC_TOOLCHAIN=${GCC_TOOLCHAIN:-}
+TARGETS=${TARGETS:-AArch64;ARM;X86}
+DRY=0
+ROUNDS=1
+
+die() { echo "[$PROG] 错误: $*" >&2; exit 1; }
+say() { printf '\n== %s\n' "$*"; }
+run() {
+  if [ "$DRY" = 1 ]; then printf '  $ %s\n' "$*"; else "$@"; fi
+}
+
+stamped()   { [ -f "$WORK/stamp/$1.done" ]; }
+mark()      { [ "$DRY" = 1 ] || { mkdir -p "$WORK/stamp"; date -u '+%FT%TZ' > "$WORK/stamp/$1.done"; }; }
+profdata_of(){ echo "$WORK/profdata/round-$1.profdata"; }
+
+usage() {
+  sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'
+  exit 1
+}
+
+CMD=${1:-}; [ -n "$CMD" ] || usage; shift || true
+while [ $# -gt 0 ]; do
+  case $1 in
+    --dry-run) DRY=1 ;;
+    --rounds)  ROUNDS=${2:?--rounds 需要数字}; shift ;;
+    --rounds=*) ROUNDS=${1#*=} ;;
+    -h|--help) usage ;;
+    *) die "未知参数: $1" ;;
+  esac
+  shift
+done
+
+require_src() {
+  [ -n "${LLVM_SRC:-}" ] || die "请用 LLVM_SRC=<llvm-project 目录> 指定源码"
+  LLVM_SRC=$(cd "$LLVM_SRC" && pwd) || die "LLVM_SRC 不存在"
+  [ -f "$LLVM_SRC/llvm/CMakeLists.txt" ] || die "$LLVM_SRC 下没有 llvm/CMakeLists.txt"
+}
+
+# ---------------------------------------------------------------- 前置检查
+# 这些检查故意放在最前面：PGO 一步就要几十分钟，参数错了别等半小时才发现。
+
+preflight_train() {
+  command -v "$HOST_CXX" >/dev/null 2>&1 || die "找不到 $HOST_CXX"
+  "$HOST_CXX" --version 2>/dev/null | head -1 | grep -qi clang \
+    || die "训练阶段必须用 clang（$HOST_CXX --version 不是 clang）。LLVM 的 -fprofile-generate=<dir> 只有 clang 支持"
+  grep -q 'LLVM_BUILD_INSTRUMENTED' "$LLVM_SRC/llvm/cmake/modules/HandleLLVMOptions.cmake" \
+    || die "源码里找不到 LLVM_BUILD_INSTRUMENTED，上游可能改名了，先确认再改脚本"
+  [ -f "$TRAIN" ] || die "训练脚本不存在: $TRAIN"
+}
+
+preflight_final() {
+  command -v clang >/dev/null 2>&1 || die "找不到 clang"
+  # LLVM 的 LLVM_PROFDATA_FILE 明确要求编译器是 clang，GCC 会在 configure 直接失败
+  grep -q 'LLVM_PROFDATA_FILE can only be specified when compiling with clang' \
+    "$LLVM_SRC/llvm/cmake/modules/HandleLLVMOptions.cmake" \
+    || echo "  注意: 源码里的 LLVM_PROFDATA_FILE 检查与预期不同，确认一下" >&2
+  [ -n "$SYSROOT" ] || die "最终阶段要交叉，请设 SYSROOT=<aarch64-linux-musl 的 sysroot 目录>"
+  [ -d "$SYSROOT" ] || die "SYSROOT 不是目录: $SYSROOT"
+  TBLGEN=${LLVM_TABLEGEN:-$(command -v llvm-tblgen-19 || command -v llvm-tblgen || true)}
+  CTBLGEN=${CLANG_TABLEGEN:-$(command -v clang-tblgen-19 || command -v clang-tblgen || true)}
+  [ -n "$TBLGEN" ] && [ -x "$TBLGEN" ] || die "缺宿主 llvm-tblgen（交叉构建时 tablegen 必须在宿主上跑）"
+  [ -n "$CTBLGEN" ] && [ -x "$CTBLGEN" ] || die "缺宿主 clang-tblgen"
+  # 交叉链路先探一下，比等 20 分钟再失败强
+  echo 'int main(){return 0;}' > "$WORK/probe.c"
+  if [ "$DRY" = 0 ]; then
+    clang -target "$TARGET_TRIPLE" --sysroot="$SYSROOT" -static -fuse-ld=lld \
+      ${GCC_TOOLCHAIN:+--gcc-toolchain="$GCC_TOOLCHAIN"} \
+      "$WORK/probe.c" -o "$WORK/probe.out" 2>"$WORK/probe.log" \
+      || { cat "$WORK/probe.log" >&2; die "交叉链接探测失败（见上面的 clang 报错），先修好 SYSROOT / libstdc++ / lld"; }
+    rm -f "$WORK/probe.c" "$WORK/probe.out"
+  fi
+  echo "  交叉探测通过: $TARGET_TRIPLE"
+}
+
+# ---------------------------------------------------------------- 各阶段
+
+train_build() {  # $1=轮次 $2=可选的上一轮 profdata
+  local r=$1 prev=${2:-} b=$WORK/train-build-r$1 extra=()
+  [ -n "$prev" ] && extra+=("-DLLVM_PROFDATA_FILE=$prev")
+  say "第 $r 轮：插桩编译 x86_64 clang（$b）"
+  if stamped "train-build-r$r"; then echo "  已完成，跳过"; return; fi
+  [ "$DRY" = 1 ] || rm -rf "$b"
+  run cmake -G Ninja -S "$LLVM_SRC/llvm" -B "$b" \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_C_COMPILER="$HOST_CC" -DCMAKE_CXX_COMPILER="$HOST_CXX" \
+    -DLLVM_ENABLE_PROJECTS="clang;lld" \
+    -DLLVM_TARGETS_TO_BUILD="$TARGETS" \
+    -DLLVM_BUILD_INSTRUMENTED=IR \
+    -DLLVM_ENABLE_LTO=OFF -DBUILD_SHARED_LIBS=OFF \
+    -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_EXAMPLES=OFF \
+    -DLLVM_INCLUDE_BENCHMARKS=OFF -DLLVM_INCLUDE_DOCS=OFF \
+    -DLLVM_BUILD_TESTS=OFF -DCLANG_INCLUDE_TESTS=OFF \
+    ${extra[@]+"${extra[@]}"}
+  run cmake --build "$b" -j "$JOBS"
+  mark "train-build-r$r"
+}
+
+train_run() {  # $1=轮次
+  local r=$1 b=$WORK/train-build-r$1
+  say "第 $r 轮：跑训练（$TRAIN）"
+  if stamped "train-run-r$1"; then echo "  已完成，跳过"; return; fi
+  if [ "$DRY" = 1 ]; then
+    echo "  \$ PATH=$b/bin:\$PATH JOBS=$JOBS LLVM_SRC=$LLVM_SRC TRAIN=$TRAIN"
+    echo "  （训练产物写到 $b/profiles/）"
+    mark "train-run-r$1"; return
+  fi
+  rm -rf "$b/profiles"; mkdir -p "$b/profiles"
+  PATH="$b/bin:$PATH" JOBS="$JOBS" LLVM_SRC="$LLVM_SRC" \
+  CLANG="$b/bin/clang" CLANGXX="$b/bin/clang++" bash "$TRAIN"
+  mark "train-run-r$1"
+}
+
+merge_profiles() {  # $1=轮次
+  local r=$1 b=$WORK/train-build-r$1 out
+  out=$(profdata_of "$r")
+  say "第 $r 轮：合并 profile -> $out"
+  if stamped "profdata-r$1"; then echo "  已完成，跳过"; return; fi
+  mkdir -p "$WORK/profdata"
+  [ "$DRY" = 1 ] || {
+    # shellcheck disable=SC2012
+    ls "$b"/profiles/*.profraw >/dev/null 2>&1 \
+      || die "第 $r 轮没有产出任何 .profraw：训练脚本可能根本没调用插桩 clang"
+  }
+  run "$b/bin/llvm-profdata" merge -o "$out" "$b"/profiles/*.profraw
+  [ "$DRY" = 1 ] || [ -s "$out" ] || die "合并结果为空: $out"
+  mark "profdata-r$1"
+}
+
+final_build() {
+  local pd=$1 fbuild=$WORK/build-cross fout=$WORK/llvm-install-pgo
+  say "最终：clang 交叉编译 aarch64（带 profile）"
+  if stamped final-pgo; then echo "  已完成，跳过"; return; fi
+  [ "$DRY" = 1 ] || rm -rf "$fbuild" "$fout"
+  local tc=()
+  [ -n "$GCC_TOOLCHAIN" ] && tc+=("-DCMAKE_CXX_FLAGS=-O2 -DNDEBUG --gcc-toolchain=$GCC_TOOLCHAIN")
+  run cmake -G Ninja -S "$LLVM_SRC/llvm" -B "$fbuild" \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
+    -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+    -DCMAKE_C_COMPILER_TARGET="$TARGET_TRIPLE" -DCMAKE_CXX_COMPILER_TARGET="$TARGET_TRIPLE" \
+    -DCMAKE_SYSROOT="$SYSROOT" \
+    -DCMAKE_C_FLAGS_RELEASE="-O2 -DNDEBUG" \
+    -DCMAKE_CXX_FLAGS_RELEASE="-O2 -DNDEBUG" \
+    -DCMAKE_EXE_LINKER_FLAGS="-static -fuse-ld=lld" \
+    -DCMAKE_INSTALL_PREFIX="$fout" \
+    -DCMAKE_SKIP_INSTALL_RPATH=TRUE \
+    -DLLVM_INSTALL_TOOLCHAIN_ONLY=ON \
+    -DLLVM_PROFDATA_FILE="$pd" \
+    -DLLVM_TABLEGEN="$TBLGEN" -DCLANG_TABLEGEN="$CTBLGEN" \
+    -DLLVM_ENABLE_PROJECTS="clang;lld" \
+    -DLLVM_TARGETS_TO_BUILD="$TARGETS" \
+    -DBUILD_SHARED_LIBS=OFF -DLLVM_ENABLE_LTO=OFF -DLLVM_ENABLE_PIC=OFF \
+    -DLLVM_ENABLE_ZLIB=OFF -DLLVM_ENABLE_ZSTD=OFF -DLLVM_ENABLE_LIBXML2=OFF \
+    -DLLVM_ENABLE_LIBEDIT=OFF -DLLVM_ENABLE_TERMINFO=OFF -DLLVM_ENABLE_CURL=OFF \
+    -DLLVM_ENABLE_FFI=OFF -DLLVM_ENABLE_LIBPFM=OFF -DLLVM_ENABLE_MODULES=OFF \
+    -DLLVM_ENABLE_ASSERTIONS=OFF -DLLVM_INCLUDE_TESTS=OFF \
+    -DLLVM_INCLUDE_EXAMPLES=OFF -DLLVM_INCLUDE_BENCHMARKS=OFF -DLLVM_INCLUDE_DOCS=OFF \
+    -DLLVM_BUILD_TESTS=OFF -DCLANG_INCLUDE_TESTS=OFF -DCLANG_BUILD_TESTS=OFF \
+    -DCLANG_ENABLE_ARCMT=OFF \
+    -DCLANG_VENDOR="${CLANG_VENDOR:-Android NDK r28b aarch64 repack}" \
+    -DLLVM_VERSION_SUFFIX="" \
+    ${tc[@]+"${tc[@]}"}
+  run cmake --build "$fbuild" --target install -j "$JOBS"
+  mark final-pgo
+  say "产物: $fout"
+  echo "下一步: scripts/makedk.sh <官方NDK> $fout out/android-ndk-r28b"
+}
+
+status() {
+  echo "工作目录: $WORK"
+  [ -d "$WORK" ] || { echo "  （还没开始）"; return; }
+  local f
+  for f in "$WORK"/stamp/*.done; do
+    [ -e "$f" ] || continue
+    printf '  [x] %-22s %s\n' "$(basename "$f" .done)" "$(cat "$f")"
+  done
+  for f in "$WORK"/profdata/*.profdata; do
+    [ -e "$f" ] || continue
+    printf '  profile: %-30s %s\n' "$(basename "$f")" "$(du -h "$f" | cut -f1)"
+  done
+}
+
+# ---------------------------------------------------------------- 主流程
+
+case $CMD in
+  status) status ;;
+  round)
+    require_src
+    preflight_train
+    mkdir -p "$WORK"
+    for r in $(seq 1 "$ROUNDS"); do
+      prev=""
+      [ "$r" -gt 1 ] && prev=$(profdata_of $((r - 1)))
+      train_build "$r" "$prev"
+      train_run "$r"
+      merge_profiles "$r"
+    done
+    echo
+    echo "第 $ROUNDS 轮完成。收敛判断：比较相邻两轮 profdata 的函数覆盖率，"
+    echo "或者直接看下一轮构建耗时是否还有明显变化；一般 1~2 轮收益就吃完了。"
+    ;;
+  build)
+    require_src
+    preflight_final
+    mkdir -p "$WORK"
+    pd=$(profdata_of "$ROUNDS")
+    [ "$DRY" = 1 ] || [ -f "$pd" ] || die "找不到 $pd，先跑 scripts/pgo.sh round --rounds $ROUNDS"
+    final_build "$pd"
+    ;;
+  all)
+    require_src
+    preflight_train; preflight_final
+    mkdir -p "$WORK"
+    for r in $(seq 1 "$ROUNDS"); do
+      prev=""
+      [ "$r" -gt 1 ] && prev=$(profdata_of $((r - 1)))
+      train_build "$r" "$prev"
+      train_run "$r"
+      merge_profiles "$r"
+    done
+    final_build "$(profdata_of "$ROUNDS")"
+    ;;
+  *) usage ;;
+esac

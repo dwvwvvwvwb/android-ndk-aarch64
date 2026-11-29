@@ -1,0 +1,63 @@
+# 变更记录
+
+## 2026-11-30（脚本修订，未出包）
+
+这一轮全部是脚本和文档的修正，**没有重新构建、也没有发布产物**。
+之前那个包是旧脚本打出来的，形态与下面的描述有差异。
+
+### 修正
+
+- **外层宿主目录**：`prebuilt/<host>/bin/{make,yasm,vsyasm,ytasm}` 和
+  `shader-tools/<host>/*` 里的 x86_64 二进制以前完全没处理，在 aarch64 上会
+  `exec format error`。现在一并删除；`ndk-build` 稳定回退到系统 `make`。
+- **版本串不再伪造**：`-DCLANG_VENDOR` 从官方的
+  `Android (13324770, +pgo, +bolt, +lto, +mlgo, based on r530567d)` 改为
+  `Android NDK r28b aarch64 repack`。本包没有 PGO/BOLT/LTO，源码也不是
+  `r530567d`，照抄会误导解析版本串的构建系统。
+- **文档与代码对齐**：README / packaging.md 里描述过「补 `clang -> clang-19`、
+  `ld.lld -> lld`、`llvm-strip -> llvm-objcopy`」，但脚本里从来没有这段代码。
+  现在真的实现了（幂等，缺什么补什么）。
+- **静默失效的补丁**：`ndk_bin_common.sh` / `android*.toolchain.cmake` 的锚点
+  找不到时，以前是 `grep ... && echo` 这种写法，补丁没打上也不报错，问题会推迟到
+  `ndk-build` / CMake 阶段才以「找不到目录」的形式爆出来，且看不出真正原因。
+  现在锚点对不上会明确报错并说明是上游改了写法。
+- **死代码**：`build/ndk-build` 里那段 `HOST_ARCH` 补丁无效（紧接着就
+  `. ndk_bin_common.sh` 会被覆盖），已删除。
+- **Termux 补丁漏改**：之前只替换了带引号的 `STREQUAL "Linux"`，而
+  `android.toolchain.cmake` 实际写的是不带引号的 `STREQUAL Linux`；现在两种都替换，
+  并且在未生效时报错。
+- **输出目录保护**：`rm -rf "$DST"` 现在拒绝 `/`、`$HOME`、输入目录本身及其祖先。
+- **PGO 路线前提搞清**：LLVM 的 `LLVM_PROFDATA_FILE` 在 `HandleLLVMOptions.cmake` 里
+  硬性要求编译器是 clang，插桩阶段的 `-fprofile-generate=<dir>` 也是 clang 专属。
+  所以 PGO 不能走 `build-llvm-cross.sh` 的 musl GCC，得用宿主 clang 交叉
+  （`scripts/pgo.sh` 按这条路实现）。
+
+### 新增
+
+- `MISSING-TOOLS.txt`：与官方包逐项对账，列出本包到底少了哪些宿主工具，
+  随包生成。
+- `BUILD-INFO.txt`：clang 版本串、构建时间、LLVM 来源，便于复现与排错。
+- `.sha256`：打包时一并输出。
+- `tests/makedk-smoke.sh`：不需要真 NDK、也不需要 aarch64 机器的离线冒烟测试
+  （用假 ELF 头拼骨架，38 项断言）。
+- `verify.sh --quick`：只做静态检查；`verify.sh` 本身扩展到外层 `prebuilt/`、
+  `shader-tools/`、静态链接、`MISSING-TOOLS.txt`。
+- CI：`bash -n` + `shellcheck` + 离线冒烟测试（不构建 NDK）。
+- `scripts/pgo.sh`：迭代 PGO 编排，每阶段落 stamp、可续跑、支持 `--dry-run`。
+  全程在 x86_64 上跑（插桩→训练→merge→clang 交叉出包），不需要手机。
+- `training/corpus.sh` + `training/README.md`：默认训练语料，以及换成自己 workload 的接法。
+- `tests/pgo-smoke.sh`：用假 cmake/clang/llvm-profdata 验证阶段机、flag 和续跑行为
+  （21 项断言，也抓到过一次真实 bug）。
+- `NOTICE`；`LICENSE` 换成 Apache-2.0 完整原文（之前缺 APPENDIX）。
+- `scripts/deps-debian.sh`：依赖检查（默认只检查、缺什么列什么；Debian 12/13 与 Ubuntu 22.04/24.04 通用），
+  `--install` 装系统包并加 apt.llvm.org 的 llvm/clang/lld 19，
+  `--fetch-musl` 下载 musl.cc 交叉工具链（支持 `-C -` 续传）。
+  非 Linux（含 MSYS2/Cygwin）直接拒绝并解释原因：产物是 Linux ELF，
+  MSYS2 的 `ln -s`/`chmod` 语义不足以正确生成 NDK 的符号链接布局。
+  顺带检查内存与磁盘（两轮 PGO 常需 30~50GB）。
+
+### 体积
+
+两个构建脚本默认加 `-DLLVM_INSTALL_TOOLCHAIN_ONLY=ON`，不再把 `libLLVM*.a` 和
+头文件装进包；`STRIP_EXTRA=1` 顺带删掉 `opt`/`llc`/`llvm-tblgen` 等用不到的工具。
+下次出包应明显小于之前的 286M。

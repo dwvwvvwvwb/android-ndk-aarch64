@@ -2,7 +2,7 @@
 
 在 **aarch64 Linux** 上原生运行的 Android NDK。宿主工具（clang / lld / llvm-*）
 换成静态链接的 aarch64-musl 二进制，目标侧（sysroot、libc++、compiler-rt、
-CMake 脚本、ndk-build）与 Google 官方包逐字节同源。
+CMake 脚本、ndk-build）取自 Google 官方包，不重编。
 
 面向 Termux、proot 容器、aarch64 服务器和 root 真机，而不是 x86_64 PC 上的
 qemu 模拟。
@@ -10,46 +10,107 @@ qemu 模拟。
 ```
 Android NDK r28b (28.1.13356709)
 clang 19.0.0 · lld · 静态 aarch64-musl 宿主工具
-解包即用，AGP / CMake / ndk-build 三条入口都验证过
 ```
 
 ## 现状
 
 | 项目 | 状态 |
 | --- | --- |
-| r28b 宿主工具替换 + 打包 | 已验证，产出 286M `tar.xz` |
-| clang 版本串 / 目标 ABI | 已验证 |
-| CMake 工具链（arm64 PIE） | 已验证 |
-| `ndk-build`（`libhello.so` + `libc++_shared.so`） | 已验证 |
-| 性能 | 比官方 clang 慢约 25%，**尚无 PGO/BOLT** |
+| 宿主工具替换 + 打包脚本 | 可用；`tests/makedk-smoke.sh` 38 项断言离线全过 |
+| 实际出包 | r28b 用早期版本脚本出过一次，**偏瘦**（见「已知限制」） |
+| clang 版本串 / 目标 ABI | 已验证（旧包） |
+| CMake 工具链（arm64 PIE） | 已验证（旧包；CDDA 安卓包就是用它编的） |
+| `ndk-build`（`libhello.so` + `libc++_shared.so`） | 已验证（旧包） |
+| 性能 | 比官方 clang 慢约 25%（构建耗时体感，未做基准），无 PGO/BOLT |
+| PGO | 脚本已就绪（`scripts/pgo.sh`），可续跑；**尚未实跑出过带 profile 的包** |
 | lldb / clangd / clang-tidy / bolt | 不包含（只编了 clang + lld） |
+| **发布产物** | **暂无**。仓库里没有 Release，也没有 tar.xz |
 
-## 安装
+> ⚠️ 本仓库目前**不提供下载**。想要二进制，请按下面的「自己构建」走一遍，
+> 或等正式发布。之前的 README 写了 `tar -xf android-ndk-r28b-aarch64.tar.xz`，
+> 但那个包从来没有公开过，容易让人误以为下载坏了。
 
-```sh
-tar -xf android-ndk-r28b-aarch64.tar.xz
-# 按版本号命名放进 SDK，Gradle 的 ndkVersion 才能找到：
-mv android-ndk-r28b* "$ANDROID_HOME/ndk/28.1.13356709"
-```
+每个包在打包时会自动生成两个文件，别删：
 
-或者放任意位置，用环境变量指过去：
-
-```sh
-export ANDROID_NDK_HOME=$PWD/android-ndk-r28b
-```
+- `MISSING-TOOLS.txt` — 与官方包逐项对照，列出**到底少了哪些宿主工具**；
+- `BUILD-INFO.txt` — clang 版本串、构建时间、LLVM 来源。
 
 ## 自己构建
 
-非特指时用 **路线 A**：在 x86_64 PC 上交叉编译，十几到二十分钟。
+非特指时用**路线 A**：在 x86_64 PC 上交叉编译，十几到二十分钟。
 路线 B 是在 aarch64 本机直接编，已走通但慢（`-j5` 约 4 小时），适合没有 PC 的场合。
 
-两条路线都产出“LLVM 安装目录”，之后都走同一个打包步骤：
+两条路线都产出「LLVM 安装目录」，之后走同一个打包步骤：
 
 ```sh
-scripts/fetch-ndk.sh            # 下载并校验官方 r28b（骨架）
-scripts/makedk.sh <官方NDK> <LLVM安装目录> out/android-ndk-r28b
-scripts/verify.sh out/android-ndk-r28b
+scripts/fetch-ndk.sh                                   # 下载并校验官方 r28b（骨架）
+scripts/build-llvm-cross.sh /path/to/llvm-project      # 路线 A；路线 B 用 build-llvm-native.sh
+scripts/makedk.sh <官方NDK> ./llvm-install out/android-ndk-r28b
+scripts/verify.sh out/android-ndk-r28b                 # 静态检查 + CMake/ndk-build 实编
 ```
+
+`makedk.sh` 跑完会打印 `MAKENDK_OK`，并在产物里写好 `MISSING-TOOLS.txt` /
+`BUILD-INFO.txt`；打了 tar 的话还会输出同名 `.sha256`。
+
+### 构建依赖
+
+**脚本不会自己装依赖**——它们只做前置检查，缺什么直接报错退出。理由很实在：
+构建脚本可能以 root 跑、可能在离线机器上、也可能在别人机器上跑，悄悄
+`apt-get install` 不礼貌。装依赖是显式的一步：
+
+```sh
+scripts/deps-debian.sh                # 只检查：列出缺什么，缺了退出码 1
+scripts/deps-debian.sh --install      # apt 装系统包 + apt.llvm.org 的 llvm/clang/lld 19
+scripts/deps-debian.sh --fetch-musl   # 下载 musl.cc 的 aarch64 交叉工具链
+```
+
+脚本对 **Debian 12/13 与 Ubuntu 22.04/24.04 通用**（都用 apt，包名一致），
+差别只在 apt.llvm.org 的仓库路径用发行版代号，脚本会自己认（`lsb_release` 缺失时
+回退读 `/etc/os-release`）。两个边界：
+
+- **Debian 11** 自带 cmake 3.18，低于 LLVM 19 要求的 3.20，脚本会拦下来，需要用
+  bookworm-backports 或 cmake.org 的二进制；
+- 认不出的代号（比如新发行版刚发布）不会瞎猜仓库地址，而是明确告诉你手动加源。
+
+| 依赖 | 用途 | 备注 |
+|---|---|---|
+| `clang` / `clang++` | PGO 插桩构建 + 最终交叉 | 必须 clang，GCC 不行（`-fprofile-generate` 与 `LLVM_PROFDATA_FILE` 都是 clang 专属） |
+| `llvm-19` / `clang-tools-19` 的 `llvm-tblgen` / `clang-tblgen` | 交叉构建时在宿主上生成 `.inc` | **必须与源码同为 19.x**，版本错会生成不兼容的 `.inc`；Debian/Ubuntu 官方源都没有 19，脚本会加 apt.llvm.org |
+| `lld-19` | 最终链接（`-fuse-ld=lld`） | |
+| `aarch64-linux-musl-cross` | 交叉 GCC + musl sysroot | musl.cc 约 103MB；国内直连很慢，脚本支持 `-C -` 续传，也可以自己下好放到 `$MUSL_DIR` |
+| `cmake` ≥ 3.20、`ninja`、`python3` | 构建 | Debian 12 / Ubuntu 22.04 起的自带版本够用 |
+| 内存 ≥ 8GB（建议 16GB）、磁盘 ≥ 60GB | | 两轮 PGO 的构建目录通常占 30~50GB |
+
+#### 为什么不在 MSYS2 里构建
+
+本仓库的产物是 **aarch64 的 Linux ELF**，构建脚本依赖 POSIX 语义（符号链接、
+权限位、`tar` 保留属主、`file` 判 ELF 机器类型）。MSYS2 是"在 Windows 上提供
+POSIX 工具来构建 Windows 程序"，它产不出 Linux ELF，而且：
+
+- `ln -s` 默认退化成复制（要 `MSYS=winsymlinks:nativestrict`，还常需管理员），
+  NDK 里 `clang -> clang-19` 这一整套链接会变成实体文件；
+- `chmod +x` 在 noacl 挂载上是空操作，`tar` 解出来的可执行位容易丢；
+- 打出来的包里符号链接类型丢失，装到 Termux 上布局直接不对。
+
+所以三个环境都不适用，只是原因不同：
+
+| 环境 | 目标 | 为什么不行 |
+|---|---|---|
+| **UCRT64** | x86_64 **Windows**，GCC + UCRT + libstdc++ | 产出 PE/COFF，不是 Linux ELF；GCC 也走不了 PGO |
+| **CLANG64** | x86_64 **Windows**，llvm-mingw + UCRT + libc++ | 编译器能交叉（clang 天生是 cross compiler），但落盘的是 Windows 目标；且 MSYS2 的 POSIX 层不支持本仓库依赖的符号链接/权限语义 |
+| **CLANGARM64** | **Windows on ARM64**，aarch64-w64-mingw32 | 它**不是模拟**，是给 ARM64 Windows 用的原生目标环境。x86_64 Windows 上装不了，Windows 的模拟层只有 ARM64→x64 单向，没有 x64→ARM64 |
+
+要 Windows，就用 **WSL2 + Ubuntu 22.04/24.04**：真 Linux 内核、真 ELF、脚本零改动。
+注意两点——仓库放在 WSL 自己的文件系统（`~/`）而不是 `/mnt/c/...`（9p 慢一个数量级，
+权限也怪）；`~/.wslconfig` 里给足内存：
+
+```ini
+[wsl2]
+memory=16GB
+processors=8
+swap=8GB
+```
+
 
 ### 路线 A：x86_64 PC 交叉（推荐）
 
@@ -57,15 +118,15 @@ scripts/verify.sh out/android-ndk-r28b
 `llvm-tblgen-19` / `clang-tblgen-19`（tablegen 必须在宿主上运行）。
 
 ```sh
-scripts/build-llvm-cross.sh /path/to/llvm-project
-# 默认装到 ./llvm-install；环境变量 SRC / BUILD / PREFIX / JOBS 可覆盖
+CROSS_PREFIX=/opt/aarch64-linux-musl-cross/bin/aarch64-linux-musl- \
+  scripts/build-llvm-cross.sh /path/to/llvm-project
 ```
 
 完整参数与踩坑见 [docs/cross-build.md](docs/cross-build.md)。
 
-### 路线 B：aarch64 本机原生（已走通的旧路线）
+### 路线 B：aarch64 本机原生（旧路线）
 
-当前已发布包就是这样编出来的：
+之前打出来的包（未公开）就是这么编的：
 
 ```sh
 CA=$PWD/zig-cc/bin
@@ -80,41 +141,69 @@ CC=$CA/cc CXX=$CA/cxx JOBS=5 scripts/build-llvm-native.sh /path/to/llvm-project
 zig 链接器在 `-Bsymbolic-functions` 上会挡住 `libclang-cpp.so`，旧脚本靠跳过该
 共享库绕过去；换成路线 A 的真交叉 GCC 后这个问题消失。
 
-## 打包与验证
-
-```sh
-scripts/makedk.sh <官方NDK目录> <LLVM安装目录> <输出目录>
-```
-
-它做的事、以及每一步为什么：
+## 打包脚本做了什么
 
 1. 以官方 r28b 为基础复制一份，保留官方目标侧文件；
 2. 删掉 `toolchains/llvm/prebuilt/linux-x86_64/bin` 里的 x86_64 ELF，
-   但**保留 NDK 的 bash 包装脚本**；
-3. 把自编的 `bin/`、`lib/` 覆盖进去，删掉 `lib/` 顶层残留的 x86_64 宿主运行库
-   （`libc++.so`、`libLLVM.so` 之类，宿主工具是静态的用不到），补
-   `clang->clang-19`、`ld.lld/lld-link/wasm-ld->lld`、`llvm-strip->llvm-objcopy`
-   等符号链接，清掉悬空链接；
+   但**保留 NDK 的 bash 包装脚本**（`aarch64-linux-android21-clang` 之类）；
+3. 覆盖自编的 `bin/`、`lib/`，补齐 `clang-19`、`ld.lld`、`wasm-ld`、
+   `llvm-strip` 等符号链接，删掉 `lib/` 顶层的 x86_64 宿主运行库；
 4. 加 `prebuilt/linux-aarch64 -> linux-x86_64` 符号链接，AGP 和 CMake 两边的
-   host tag 都能识别；
-5. 给 `build/tools/ndk_bin_common.sh`、`build/ndk-build` 补 `aarch64` 宿主分支；
-6. 修和 Termux 相关的 `CMAKE_HOST_SYSTEM_NAME == "Android"` 识别问题；
-7. 自检：`bin/`、`lib/` 顶层出现 x86_64 ELF 就失败，`bin/` 里出现动态链接的
-   宿主工具也失败（`sysroot/`、`lib/clang/` 里的 x86_64 目标库不算）。
+   host tag 都能识别；`python3` 换成转发 shim；
+5. 给 `build/tools/ndk_bin_common.sh` 补 `aarch64` 宿主分支，给
+   `build/cmake/android*.toolchain.cmake` 打 Termux 补丁；
+6. 清掉**外层** `prebuilt/linux-x86_64/bin` 里的 x86_64 `make` / `yasm`、
+   `shader-tools` 里的 `glslc`（这些在 aarch64 上跑不了）；
+7. 自检 + 生成 `MISSING-TOOLS.txt` / `BUILD-INFO.txt` + 打 `tar.xz` 和 `.sha256`。
 
 细节和完整坑位表见 [docs/packaging.md](docs/packaging.md)。
-产物按 `tar.xz` 发布，顶层目录由 `ARCHIVE_TOP` 决定，默认与输出目录同名。
+
+## 离线冒烟测试
+
+不需要 NDK、也不需要 aarch64 机器：用几十字节的假 ELF 头拼出「官方骨架」和
+「LLVM 安装目录」，跑一遍 `makedk.sh`，逐条断言产物形态。
+
+```sh
+bash tests/makedk-smoke.sh        # 秒级完成，CI 里也跑这个
+KEEP=1 bash tests/makedk-smoke.sh # 保留临时目录，方便看生成的文件
+```
+
+PGO 有一份同类的：`bash tests/pgo-smoke.sh`（假 cmake/clang，验证阶段机与 flag）。
+
+## PGO（可选，全程不需要手机）
+
+默认包没有 PGO。想要那 25% 的话，用 `scripts/pgo.sh`：插桩编译 x86_64 clang →
+跑训练 → merge profile → 用宿主 clang 交叉到 aarch64 编最终版。profile 在 IR 层
+按函数名 + CFG 哈希匹配，跨架构可用，所以整条链路都在 PC 上，手机只用来最后验收。
+
+```sh
+export LLVM_SRC=~/src/llvm-project
+export SYSROOT=/opt/aarch64-linux-musl-cross/aarch64-linux-musl
+scripts/pgo.sh all --rounds 2 --dry-run   # 先看命令
+scripts/pgo.sh all --rounds 2             # 每步落 stamp，中断可续跑
+```
+
+注意：`LLVM_PROFDATA_FILE` 硬性要求编译器是 clang，所以 PGO 这条线**不能用**
+`build-llvm-cross.sh` 里的 musl GCC。细节、时间预算和 BOLT 为什么先不做，见
+[docs/pgo-bolt.md](docs/pgo-bolt.md)。
 
 ## 仓库结构
 
 ```
 scripts/
+  deps-debian.sh        依赖检查/安装（Debian/Ubuntu，--install / --fetch-musl；非 Linux 直接拒绝）
   fetch-ndk.sh          下载并校验官方 NDK 骨架
-  build-llvm-cross.sh   路线 A：x86_64 交叉编译 clang/lld
+  build-llvm-cross.sh   路线 A：x86_64 交叉编译 clang/lld（musl GCC）
   build-llvm-native.sh  路线 B：aarch64 本机原生编译
+  pgo.sh                迭代 PGO（x86_64 采集 + clang 交叉出包，可续跑）
   makedk.sh             把编译结果装进官方骨架并打包
-  verify.sh             成品自检（版本串 / x86_64 残留 / CMake / ndk-build）
+  verify.sh             成品自检（静态检查 + CMake/ndk-build 实编，支持 --quick）
+training/
+  corpus.sh             默认训练语料（模板/STL/诊断密集的 C++）
+  README.md             怎么换成自己的 workload
 tests/
+  makedk-smoke.sh       makedk.sh 的离线冒烟测试（假 ELF，不需要真 NDK）
+  pgo-smoke.sh          pgo.sh 的离线冒烟测试（假 cmake/clang/llvm-profdata）
   CMakeLists.txt        CMake 工具链冒烟测试
   ndk-build/            ndk-build 冒烟测试（Android.mk + Application.mk）
 docs/
@@ -125,21 +214,31 @@ docs/
 
 ## 已知限制
 
-- 没有 PGO/BOLT，编译器热路径未优化，比官方慢约 25%；
-- 不含 lldb / clangd / clang-tidy / bolt；
-- 只做了 r28b（28.1.13356709），其他版本需要改版本号和重新打包；
-- `prebuilt/lib` 顶层的 x86_64 宿主运行库被删（宿主工具全是静态的），
-  `sysroot/` 和 `lib/clang/` 这类目标侧内容原样保留；
+- **包偏瘦**：只编了 `clang;lld`，官方包里的这些宿主工具没有对应实现——
+  `lldb`、`clangd`、`clang-tidy`、`llvm-bolt`、`merge-fdata`。Gradle/CMake
+  常规构建不需要它们，原生调试和 IDE 会受影响。清单以包内
+  `MISSING-TOOLS.txt` 为准（它是自动对账出来的，比文档更可靠）。
+- **`yasm` 与 `glslc` 不含**：前者用于编译 x86 汇编（ffmpeg 之类），后者用于
+  Vulkan/GLSL。两者都是 x86_64 二进制，已从包里删掉；需要它们的项目改用系统
+  版本或另想办法。
+- **`ndk-build` 依赖系统 `make`**：官方自带的 `prebuilt/<host>/bin/make` 是
+  x86_64 的，已删。Termux/Linux 一般都有 `make`；没有的话先装。
+- 没有 PGO/BOLT，编译器热路径未优化，比官方慢约 25%；PGO 可以用
+  `scripts/pgo.sh` 补（尚未实跑验证），BOLT 暂缓（静态 musl 二进制 + 设备无 perf）；
+- 只做了 r28b（`28.1.13356709`），其他版本需要改版本号并重新打包；
+- `source.properties` 保持官方原样，所以 AGP 的 `ndkVersion` 能直接匹配；
+  但 clang 的版本串厂商字段是 `Android NDK r28b aarch64 repack`，**不再**照抄官方的
+  `+pgo +bolt +lto +mlgo`——本包没有这些东西，照抄会误导解析版本串的构建系统；
 - 仓库**不包含** NDK 二进制（体积和许可都不合适），只提供脚本和发布页产物。
 
 ## 相关项目
 
-- [android-sdk-tools](https://github.com/lzhiyong/android-sdk-tools)：aarch64
-  SDK/NDK 的另一条打包思路；
+- [android-sdk-tools](https://github.com/lzhiyong/android-sdk-tools)：aarch64 SDK/NDK 的另一条打包思路；
 - [termux-ndk](https://github.com/lzhiyong/termux-ndk)：Termux 场景的 NDK 重打包；
-- 官方 NDK：<https://developer.android.com/ndk/downloads>。
+- 官方 NDK：[https://developer.android.com/ndk/downloads](https://developer.android.com/ndk/downloads)。
 
 ## 许可证
 
-脚本和文档：Apache-2.0（见 [LICENSE](LICENSE)）。
-Android NDK 本身由 Google 以 Apache-2.0 发布，本仓库只做宿主工具替换。
+脚本和文档：Apache-2.0（见 [LICENSE](LICENSE)、[NOTICE](NOTICE)）。
+Android NDK 本身由 Google 以 Apache-2.0 发布，本仓库只做宿主工具替换；
+产物里的目标侧内容版权归 The Android Open Source Project，原始 NOTICE 保留在包内。

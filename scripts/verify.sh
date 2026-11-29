@@ -1,40 +1,106 @@
 #!/usr/bin/env bash
-# 成品自检：版本串、宿主架构、x86_64 残留、CMake 工具链、ndk-build。
-# 用法: verify.sh <NDK目录>
+#
+# 成品自检：版本串、宿主架构、x86_64 残留、静态链接、CMake 工具链、ndk-build。
+#
+# 用法: verify.sh <NDK目录> [--quick]
+#   --quick  只做静态检查（不需要 cmake / make / 宿主是 aarch64）
+#
+# 注意：CMake 与 ndk-build 两项需要真的编译，只能在 aarch64 机器上跑；
+# 在 x86_64 上自检会在这两项之前失败，属正常——用 --quick 跳过即可。
 set -euo pipefail
 
+NDK_IN=${1:?用法: verify.sh <NDK目录> [--quick]}
+QUICK=${2:-}
+[ "$NDK_IN" = "--quick" ] && { QUICK=--quick; NDK_IN=${2:?用法: verify.sh <NDK目录> [--quick]}; }
+
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-NDK=$(cd "${1:?用法: verify.sh <NDK目录>}" && pwd)
-BIN=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin
+NDK=$(cd "$NDK_IN" && pwd)
+command -v file >/dev/null 2>&1 || { echo "需要 file 命令（file(1)）" >&2; exit 1; }
 
 say() { printf '\n== %s\n' "$*"; }
+die() { echo "失败: $*" >&2; exit 1; }
+is_elf() { [ "$(head -c4 "$1" 2>/dev/null | od -An -tx1 | tr -d ' \n')" = "7f454c46" ]; }
+elf_machine() {
+  local m
+  m=$(od -An -tx1 -j18 -N2 "$1" 2>/dev/null | tr -d ' \n') || { echo unknown; return; }
+  case $m in 3e00) echo x86_64;; b700) echo aarch64;; 0300) echo i386;; *) echo "other:$m";; esac
+}
 
-say "clang 版本"
-"$BIN/clang" --version
-"$BIN/clang" --version | grep -q 'clang version 19\.'
-
-say "宿主二进制架构"
-for f in "$BIN/clang" "$BIN/lld"; do
-  file -L "$f"
-  file -L "$f" | grep -q 'ARM aarch64' || { echo "$f 不是 aarch64" >&2; exit 1; }
+# prebuilt 目录名可能被改成 linux-aarch64，两种都接受
+PREL=
+for c in linux-x86_64 linux-aarch64; do
+  [ -d "$NDK/toolchains/llvm/prebuilt/$c/bin" ] && { PREL=$c; break; }
 done
+[ -n "$PREL" ] || die "$NDK 下没有 toolchains/llvm/prebuilt/*/bin"
+BIN=$NDK/toolchains/llvm/prebuilt/$PREL/bin
 
-say "x86_64 ELF 残留（只查宿主 bin/ 与 lib/ 顶层）"
-# sysroot/ 和 lib/clang/ 里的 x86_64-linux-android 运行库是官方目标侧内容，
-# 供 x86_64 ABI 用，属于正常。
-PREL=$NDK/toolchains/llvm/prebuilt/linux-x86_64
+say "基本信息"
+sed -n 's/^Pkg.Revision *= */Pkg.Revision = /p' "$NDK/source.properties" || die "缺 source.properties"
+echo "prebuilt 目录: $PREL"
+[ -f "$NDK/BUILD-INFO.txt" ] && echo "BUILD-INFO.txt: 有" || echo "BUILD-INFO.txt: 缺（建议重新打包生成）"
+
+say "clang 版本与宿主架构"
+"$BIN/clang" --version | head -2
+"$BIN/clang" --version | grep -q 'clang version 19\.' || die "clang 版本不是 19.x"
+for t in clang clang++ lld ld.lld llvm-ar llvm-strip llvm-objcopy llvm-nm; do
+  [ -e "$BIN/$t" ] || die "缺工具: bin/$t"
+  file -L "$BIN/$t" | grep -q 'ARM aarch64' || die "bin/$t 不是 aarch64: $(file -L "$BIN/$t")"
+done
+echo "ok（clang / lld / binutils 均为 aarch64）"
+
+say "宿主工具静态链接"
 BAD=0
-for f in "$PREL"/bin/* "$PREL"/lib/*; do
-  [ -f "$f" ] || continue
-  [ "$(head -c4 "$f" | od -An -tx1 | tr -d ' \n')" = "7f454c46" ] || continue
-  [ "$(od -An -tx1 -j18 -N2 "$f" | tr -d ' \n')" = "3e00" ] || continue
-  echo "x86_64 ELF: $f" >&2
-  BAD=1
+for f in "$BIN"/*; do
+  [ -f "$f" ] && [ ! -L "$f" ] || continue
+  is_elf "$f" || continue
+  ldd "$f" >/dev/null 2>&1 && { echo "  动态链接: ${f##*/}" >&2; BAD=1; }
 done
-[ "$BAD" = "0" ] || exit 1
+[ "$BAD" = 0 ] || die "bin/ 里有动态链接的宿主工具，换到别的机器会缺运行库"
+echo "ok"
+
+say "x86_64 ELF 残留（宿主目录顶层）"
+# sysroot/ 与 lib/clang/ 里的 x86_64-linux-android 运行库是官方目标侧内容，属正常，不查。
+BAD=0
+for dir in "$NDK/toolchains/llvm/prebuilt/$PREL/bin" "$NDK/toolchains/llvm/prebuilt/$PREL/lib" \
+           "$NDK/prebuilt/$PREL/bin" "$NDK/shader-tools/$PREL"; do
+  [ -d "$dir" ] || continue
+  for f in "$dir"/*; do
+    [ -f "$f" ] && [ ! -L "$f" ] || continue
+    is_elf "$f" || continue
+    if [ "$(elf_machine "$f")" = x86_64 ]; then
+      echo "  x86_64 ELF: ${f#"$NDK"/}" >&2; BAD=1
+    fi
+  done
+done
+[ "$BAD" = 0 ] || die "还有 x86_64 宿主二进制残留，在 aarch64 上会 exec format error"
 echo "clean"
 
-say "CMake 工具链：arm64 PIE"
+say "python3 转发"
+PYP=$NDK/toolchains/llvm/prebuilt/$PREL/python3/bin/python3
+[ -x "$PYP" ] || die "缺 $PYP"
+head -2 "$PYP" | grep -q 'exec python3' || echo "  提示: python3 不是转发 shim，可能是官方 x86_64 版"
+echo "ok"
+
+say "缺失工具清单"
+if [ -f "$NDK/MISSING-TOOLS.txt" ]; then
+  awk '/^## /{sec=$0} /^  [a-zA-Z]/{c[sec]++} END{for (s in c) printf "  %-58s %d 项\n", s, c[s]}' \
+    "$NDK/MISSING-TOOLS.txt"
+  echo "  （完整列表见 MISSING-TOOLS.txt）"
+else
+  echo "  警告: 没有 MISSING-TOOLS.txt（旧版本打出来的包），无法核对少了什么"
+fi
+
+if [ "$QUICK" = "--quick" ]; then
+  say "全部静态检查通过（--quick：跳过 CMake / ndk-build 实编）"
+  exit 0
+fi
+
+if ! command -v cmake >/dev/null 2>&1; then
+  say "跳过 CMake / ndk-build：没装 cmake"
+  exit 0
+fi
+
+say "CMake 工具链：arm64 PIE + 共享库"
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 cmake -S "$ROOT/tests" -B "$TMP/cmake" \
@@ -43,17 +109,18 @@ cmake -S "$ROOT/tests" -B "$TMP/cmake" \
   -DANDROID_PLATFORM=android-29 \
   -DCMAKE_BUILD_TYPE=Release >/dev/null
 cmake --build "$TMP/cmake" -j"$(nproc)" >/dev/null
-file "$TMP/cmake/testbin" | grep -q 'ARM aarch64'
-file "$TMP/cmake/libtest.so" | grep -q 'ARM aarch64'
+file "$TMP/cmake/testbin" | grep -q 'ARM aarch64' || die "CMake 产物不是 aarch64"
+file "$TMP/cmake/libtest.so" | grep -q 'ARM aarch64' || die "共享库产物不是 aarch64"
 echo "ok"
 
 say "ndk-build：libhello.so + libc++_shared.so"
+command -v make >/dev/null 2>&1 || echo "  提示: 系统里没有 make。本包已删掉官方自带的 x86_64 make，ndk-build 需要系统 make。"
 cp -a "$ROOT/tests/ndk-build" "$TMP/proj"
-(cd "$TMP/proj" && ANDROID_NDK_HOME="$NDK" "$NDK/ndk-build" \
-  NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=jni/Android.mk NDK_APPLICATION_MK=jni/Application.mk >/dev/null)
+( cd "$TMP/proj" && ANDROID_NDK_HOME="$NDK" "$NDK/ndk-build" \
+    NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=jni/Android.mk NDK_APPLICATION_MK=jni/Application.mk >/dev/null )
 ls "$TMP/proj/libs/arm64-v8a"
-test -f "$TMP/proj/libs/arm64-v8a/libhello.so"
-test -f "$TMP/proj/libs/arm64-v8a/libc++_shared.so"
+test -f "$TMP/proj/libs/arm64-v8a/libhello.so"      || die "没产出 libhello.so"
+test -f "$TMP/proj/libs/arm64-v8a/libc++_shared.so" || die "没产出 libc++_shared.so"
 echo "ok"
 
 say "全部通过"
