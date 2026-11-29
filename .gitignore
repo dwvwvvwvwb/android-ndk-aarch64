@@ -1,0 +1,14 @@
+# 构建中间产物与下载物
+/out/
+/build/
+/llvm-build/
+/llvm-install/
+/ndk-r28b/
+/ndk-r28b-*/
+/.cache/
+llvm-project*/
+zig-cc/
+*.tar.xz
+*.tar.gz
+*.zip
+*.log
