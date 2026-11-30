@@ -1,5 +1,16 @@
 # 变更记录
 
+## 2026-12-01（修 c-index-test 链接失败）
+
+- **`build-llvm-cross.sh` 链接到 `bin/c-index-test` 时失败**：
+  `cannot find -llibclang_static`。根因是 `-DLLVM_BUILD_STATIC=ON` 与
+  `-DLLVM_ENABLE_PIC=OFF` 冲突——前者让 `c-index-test` 去链 target
+  `libclang_static`，后者让 libclang 只建成单个 `libclang`（静态）target，
+  `libclang_static` 不存在，CMake 就退化成裸库名 `-llibclang_static`。
+  改为显式 `-DLLVM_BUILD_STATIC=OFF`（必须写 OFF，删掉参数不会清掉缓存里的旧值），
+  静态链接靠 `CMAKE_EXE_LINKER_FLAGS=-static` + `CMAKE_FIND_LIBRARY_SUFFIXES=.a`。
+  只在交叉构建改；PGO 那条线本来就没设这个变量，不受影响。
+
 ## 2026-12-01（依赖脚本通用化 + 磁盘管理）
 
 - `deps-ubuntu.sh` → **`deps-debian.sh`**：Debian 12/13 与 Ubuntu 22.04/24.04 通用。

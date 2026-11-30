@@ -55,6 +55,13 @@ for f in "$TBLGEN" "$CTBLGEN"; do
 done
 "$TBLGEN" --version | grep -q 'version 19\.' || echo "警告: llvm-tblgen 不是 19.x，可能生成不兼容的 .inc" >&2
 
+# 注意：这里显式设 LLVM_BUILD_STATIC=OFF（不是不写）。
+# 它会让 clang/tools/c-index-test 走 `if(LLVM_BUILD_STATIC)` 分支，去链接
+# target `libclang_static`；而 LLVM_ENABLE_PIC=OFF 时 libclang 只会以 STATIC 类型
+# 建成单个 target `libclang`，`libclang_static` 根本不存在 —— CMake 于是把它当
+# 裸库名，生成 -llibclang_static，链接器去找 liblibclang_static.a，必然失败。
+# 写成 OFF 而不是省略：CMake 不会删除缓存里旧的 ON，省略等于没改。
+# 静态链接由 CMAKE_EXE_LINKER_FLAGS=-static + 只找 .a 后缀保证。
 echo "== 配置"
 cmake -G Ninja -S "$LLVM_SRC" -B "$BUILD" \
   -DCMAKE_BUILD_TYPE=Release \
@@ -66,6 +73,7 @@ cmake -G Ninja -S "$LLVM_SRC" -B "$BUILD" \
   -DCMAKE_C_FLAGS_RELEASE="-O2 -DNDEBUG" \
   -DCMAKE_CXX_FLAGS_RELEASE="-O2 -DNDEBUG" \
   -DCMAKE_EXE_LINKER_FLAGS="-static" \
+  -DCMAKE_FIND_LIBRARY_SUFFIXES=".a" \
   -DCMAKE_INSTALL_PREFIX="$PREFIX" \
   -DCMAKE_SKIP_INSTALL_RPATH=TRUE \
   -DLLVM_TABLEGEN="$TBLGEN" \
@@ -75,7 +83,7 @@ cmake -G Ninja -S "$LLVM_SRC" -B "$BUILD" \
   -DLLVM_TARGET_ARCH=AArch64 \
   -DBUILD_SHARED_LIBS=OFF \
   -DLLVM_INSTALL_TOOLCHAIN_ONLY="$TOOLCHAIN_ONLY" \
-  -DLLVM_BUILD_STATIC=ON \
+  -DLLVM_BUILD_STATIC=OFF \
   -DLLVM_ENABLE_PIC=OFF \
   -DLLVM_ENABLE_LTO=OFF \
   -DLLVM_ENABLE_ZLIB=OFF \
