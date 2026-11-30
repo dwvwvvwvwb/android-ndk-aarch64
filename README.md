@@ -117,10 +117,27 @@ swap=8GB
 需要 musl.cc 的 `aarch64-linux-musl-cross` 交叉 GCC，以及宿主的 LLVM 19
 `llvm-tblgen-19` / `clang-tblgen-19`（tablegen 必须在宿主上运行）。
 
+源码是 LLVM 的**官方 monorepo**——不是某个叫 `llvm` 的独立仓库，脚本要的是
+`llvm-project` 的根目录（里面才有 `llvm/CMakeLists.txt`）：
+
 ```sh
-CROSS_PREFIX=/opt/aarch64-linux-musl-cross/bin/aarch64-linux-musl- \
-  scripts/build-llvm-cross.sh /path/to/llvm-project
+# 只要 19.x 最新，浅克隆约 400MB（.git）+ 1.3GB 工作区
+git clone --depth 1 -b release/19.x https://github.com/llvm/llvm-project
 ```
+
+国内拉 GitHub 慢的话可以换镜像（注意镜像可能滞后于上游）：
+`https://gitee.com/mirrors/llvm-project.git` 或 `https://gitclone.com/github.com/llvm/llvm-project`。
+
+想更贴近 NDK r28b，需要 checkout 到 `3b5e7c83a6e226d5bd7ed2e9b67449b64812074c`
+（r28b 对应的 19.x 基线），但那要完整历史，`.git` 约 1.5GB，浅克隆做不到。
+另外 Android 的 LLVM fork 在 `android.googlesource.com`，国内基本不可达，也没做 cherry-pick。
+
+```sh
+export CROSS_PREFIX=$HOME/toolchains/aarch64-linux-musl-cross/bin/aarch64-linux-musl-
+scripts/build-llvm-cross.sh "$PWD/llvm-project"
+```
+
+第一个参数也可以不给，改用 `SRC=` 环境变量；不传就会去找仓库下的 `llvm-project/`。
 
 完整参数与踩坑见 [docs/cross-build.md](docs/cross-build.md)。
 
@@ -178,10 +195,17 @@ PGO 有一份同类的：`bash tests/pgo-smoke.sh`（假 cmake/clang，验证阶
 
 ```sh
 export LLVM_SRC=~/src/llvm-project
-export SYSROOT=/opt/aarch64-linux-musl-cross/aarch64-linux-musl
+export SYSROOT=$HOME/toolchains/aarch64-linux-musl-cross/aarch64-linux-musl
+export GCC_TOOLCHAIN=$HOME/toolchains/aarch64-linux-musl-cross
 scripts/pgo.sh all --rounds 2 --dry-run   # 先看命令
 scripts/pgo.sh all --rounds 2             # 每步落 stamp，中断可续跑
+scripts/pgo.sh status                     # 看进度；顺带列出各目录占用
+scripts/pgo.sh prune                      # 磁盘紧张时删中间构建目录
 ```
+
+两轮 PGO 峰值要 25~40GB 磁盘，构建目录默认在仓库下的 `pgo-work/`；
+空间不够就用 `WORK=/data/pgo-work` 指到大分区。别放 `/tmp`（很多机器上它是
+内存盘，几 GB 就直接 ENOSPC）。
 
 注意：`LLVM_PROFDATA_FILE` 硬性要求编译器是 clang，所以 PGO 这条线**不能用**
 `build-llvm-cross.sh` 里的 musl GCC。细节、时间预算和 BOLT 为什么先不做，见

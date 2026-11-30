@@ -43,7 +43,8 @@ export LLVM_SRC=~/src/llvm-project
 export SYSROOT=/opt/aarch64-linux-musl-cross/aarch64-linux-musl
 scripts/pgo.sh round --rounds 2     # 两轮采集（可中断，重跑会跳过已完成步骤）
 scripts/pgo.sh build --rounds 2     # 出 llvm-install-pgo
-scripts/pgo.sh status               # 看进度
+scripts/pgo.sh status               # 看进度 + 各目录占用
+scripts/pgo.sh prune                # 删中间构建目录，腾磁盘
 scripts/pgo.sh all --rounds 2 --dry-run   # 只打印命令，先对一遍参数
 ```
 
@@ -54,11 +55,33 @@ scripts/pgo.sh all --rounds 2 --dry-run   # 只打印命令，先对一遍参数
 
 | 阶段 | 大致耗时 | 备注 |
 | --- | --- | --- |
-| 插桩编译 clang（每轮） | 15–25 min | 插桩后 codegen 变慢 |
+| 插桩编译 clang（每轮） | 40–80 min | 插桩后 codegen 明显变慢，10 核上大约这个量级 |
 | 跑训练（每轮） | 10–40 min | 取决于 workload；默认语料约 10 min |
 | merge | 秒级 | |
-| 最终交叉构建 | 15–25 min | |
-| **合计（2 轮）** | **约 1.5–2.5 h** | 全自动，可挂着睡觉 |
+| 最终交叉构建 | 35–60 min | 带 profile 的优化比普通 Release 慢 |
+| **合计（2 轮）** | **约 3.5–5 h** | 全自动，可挂着睡觉 |
+
+### 磁盘预算（这个更容易踩）
+
+| 内容 | 占用 |
+| --- | --- |
+| `llvm-project` 源码（浅克隆） | 1.5–2 GB |
+| 插桩构建目录（每轮一个） | 6–10 GB |
+| 交叉构建目录 | 6–10 GB |
+| 最终安装目录（TOOLCHAIN_ONLY） | 1–2 GB |
+| **峰值（2 轮）** | **25–40 GB** |
+
+空间不够时用 `scripts/pgo.sh prune` 删掉已完成的中间构建目录（profile、stamp、
+最终产物都保留）。`status` 会列出每个目录的占用，先看清再决定删哪个：
+
+```sh
+scripts/pgo.sh status
+scripts/pgo.sh prune
+```
+
+已经落 stamp 的步骤不会因为你删了目录就重跑，所以 prune 是安全的；真想重跑某步，
+删掉 `$WORK/stamp/<步骤名>.done` 即可。构建目录别放 tmpfs（`/tmp` 常常是内存盘），
+用 `WORK=/data/pgo-work` 指到大分区。
 
 对比路线 B 在手机上 4 小时/轮，且中途不能干别的。
 

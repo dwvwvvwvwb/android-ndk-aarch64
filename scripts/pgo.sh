@@ -12,6 +12,7 @@
 #   scripts/pgo.sh round --rounds 2          跑 2 轮采集（第 2 轮用第 1 轮的 profile 插桩）
 #   scripts/pgo.sh build                     用现有 profile 编最终 aarch64 版
 #   scripts/pgo.sh all --rounds 2            连起来跑
+#   scripts/pgo.sh prune                     删掉中间构建目录（磁盘紧张时用）
 #
 # 通用选项: --dry-run 只打印命令不执行
 #
@@ -53,7 +54,7 @@ mark()      { [ "$DRY" = 1 ] || { mkdir -p "$WORK/stamp"; date -u '+%FT%TZ' > "$
 profdata_of(){ echo "$WORK/profdata/round-$1.profdata"; }
 
 usage() {
-  sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'
   exit 1
 }
 
@@ -217,12 +218,40 @@ status() {
     [ -e "$f" ] || continue
     printf '  profile: %-30s %s\n' "$(basename "$f")" "$(du -h "$f" | cut -f1)"
   done
+  local d sz total=0
+  for d in "$WORK"/train-build-* "$WORK"/build-cross "$WORK"/llvm-install-pgo; do
+    [ -d "$d" ] || continue
+    sz=$(du -sm "$d" 2>/dev/null | cut -f1)
+    total=$((total + sz))
+    printf '  目录: %-24s %sMB\n' "$(basename "$d")" "$sz"
+  done
+  if [ "$total" -gt 0 ]; then
+    printf '  合计占用 %sMB（scripts/pgo.sh prune 可清中间目录）\n' "$total"
+  fi
+  return 0
+}
+
+# 删掉插桩构建目录和交叉构建目录，保留 profile / stamp / 最终产物。
+# 已经落 stamp 的步骤不会自动重跑，所以删目录是安全的；真要重跑就删对应 stamp。
+prune() {
+  [ -d "$WORK" ] || die "工作目录不存在: $WORK"
+  local d sz total=0
+  for d in "$WORK"/train-build-* "$WORK"/build-cross; do
+    [ -d "$d" ] || continue
+    sz=$(du -sm "$d" 2>/dev/null | cut -f1)
+    echo "  删除 $(basename "$d")（${sz}MB）"
+    rm -rf "$d"
+    total=$((total + sz))
+  done
+  echo "共释放 ${total}MB。profile、stamp 和 llvm-install-pgo 都保留了。"
+  echo "要重跑某一步：rm $WORK/stamp/<步骤名>.done"
 }
 
 # ---------------------------------------------------------------- 主流程
 
 case $CMD in
   status) status ;;
+  prune) prune ;;
   round)
     require_src
     preflight_train

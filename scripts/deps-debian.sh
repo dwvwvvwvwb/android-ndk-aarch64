@@ -161,11 +161,15 @@ else
 fi
 jobs=$(nproc)
 ok "CPU ${jobs} 核"
-avail_gb=$(df -Pk "${TMPDIR:-/tmp}" | awk 'NR==2{printf "%d", $4/1024/1024}')
+# 构建目录默认落在仓库下的 pgo-work/，所以量仓库所在分区，而不是 /tmp
+repo_root=$(cd "$(dirname "$0")/.." && pwd)
+avail_gb=$(df -Pk "$repo_root" | awk 'NR==2{printf "%d", $4/1024/1024}')
 if [ "${avail_gb:-0}" -lt 40 ]; then
-  warn "可用磁盘 ${avail_gb}GB。两轮 PGO 的构建目录加起来通常 30~50GB，建议留 60GB"
+  warn "可用磁盘 ${avail_gb}GB（$repo_root 所在分区）。"
+  warn "  路线 A 一个构建目录约 7~10GB；两轮 PGO 峰值 25~40GB。空间不够先用"
+  warn "  scripts/pgo.sh prune 清中间目录，或把 WORK 指到大分区。"
 else
-  ok "可用磁盘 ${avail_gb}GB"
+  ok "可用磁盘 ${avail_gb}GB（$repo_root 所在分区）"
 fi
 
 # ---------------------------------------------------------------- 安装

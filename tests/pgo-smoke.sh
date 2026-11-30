@@ -158,6 +158,14 @@ check "--dry-run 不落 stamp"                     "[ ! -d \"$T/pgo-dry/stamp\" 
 say "status"
 ( cd "$ROOT" && scripts/pgo.sh status > "$T/status.log" 2>&1 ) || true
 check "status 列出了已完成阶段"                  "grep -q 'train-build-r1' \"$T/status.log\""
+check "status 报出目录占用"                      "grep -q '合计占用' \"$T/status.log\""
+
+say "prune"
+check "prune 前 train-build-r1 在"               "[ -d \"$WORK/train-build-r1\" ]"
+( cd "$ROOT" && scripts/pgo.sh prune > "$T/prune.log" 2>&1 ) || bad "prune 执行失败"
+check "prune 删掉了 train-build-r1"              "[ ! -d \"$WORK/train-build-r1\" ]"
+check "prune 保留 round-1.profdata"              "[ -s \"$WORK/profdata/round-1.profdata\" ]"
+check "prune 保留最终安装目录"                   "[ -x \"$WORK/llvm-install-pgo/bin/clang\" ]"
 
 printf '\n通过 %d 项，失败 %d 项\n' "$PASS" "$FAIL"
 [ "$FAIL" = 0 ] || exit 1

@@ -1,5 +1,19 @@
 # 变更记录
 
+## 2026-12-01（依赖脚本通用化 + 磁盘管理）
+
+- `deps-ubuntu.sh` → **`deps-debian.sh`**：Debian 12/13 与 Ubuntu 22.04/24.04 通用。
+  发行版代号改为 `lsb_release` 优先、`/etc/os-release` 兜底；apt.llvm.org 白名单
+  扩到 `bookworm/bullseye/trixie/buster`；新增 cmake ≥ 3.20 检查（Debian 11 自带
+  3.18，会被拦下）。
+- 磁盘检查改看**仓库所在分区**（构建目录默认在 `pgo-work/`），不再量 `/tmp`——
+  `/tmp` 常是 tmpfs，量出来没有参考意义。
+- `pgo.sh prune`：删中间构建目录，保留 profile / stamp / 最终产物；
+  `status` 顺带列出各目录占用。两轮 PGO 峰值 25~40GB，这个很实际。
+- `pgo.sh --help` 之前会把 `set -euo pipefail` 也打出来，修掉。
+- README 补上 LLVM 源码到底从哪来（官方 monorepo `llvm-project`，浅克隆命令），
+  之前只写 `/path/to/llvm-project` 没说怎么得到。
+
 ## 2026-11-30（脚本修订，未出包）
 
 这一轮全部是脚本和文档的修正，**没有重新构建、也没有发布产物**。
