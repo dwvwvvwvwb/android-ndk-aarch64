@@ -1,5 +1,21 @@
 # 变更记录
 
+## 2026-12-01（fetch-ndk 解包不再多套一层）
+
+- **`fetch-ndk.sh` 解包后 `./ndk-r28b/android-ndk-r28b/` 多一层**，导致
+  `makedk.sh ./ndk-r28b` 报「缺 source.properties」。现在解包后把 zip 内的
+  `android-ndk-r28b/` 目录直接 rename 成目标目录，**目标目录本身就是 NDK 根**。
+  `NDK_READY` 打印的路径与传入 `makedk.sh` 的路径从此一致。
+- `fetch-ndk.sh` 幂等：目标里已有同版本 `source.properties` 就跳过下载和解包，
+  不必为了试错重下 688MB。
+- `fetch-ndk.sh` 目标目录保护：拒绝 `/`、`$HOME`、仓库根本身，以及会包含仓库或
+  家目录的路径（脚本对其执行 `rm -rf`）。
+- `makedk.sh` 兼容旧布局：第一个参数下若只有一层含 `source.properties` 的子目录，
+  自动下钻并提示；有多层则报错要求显式指定。
+- **修 `makedk.sh` 的输出目录保护过严**：原规则拒绝 `$HOME/*`，而正常用法就是
+  输出到 `~/.../out/`，会误杀。现在只拒 `$HOME` 本身与仓库根。
+- 新增 `tests/fetch-ndk-smoke.sh`（9 项断言，假 zip，不联网），CI 一并跑。
+
 ## 2026-12-01（修 c-index-test 链接失败）
 
 - **`build-llvm-cross.sh` 链接到 `bin/c-index-test` 时失败**：

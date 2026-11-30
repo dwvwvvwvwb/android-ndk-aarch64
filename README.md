@@ -43,11 +43,15 @@ clang 19.0.0 · lld · 静态 aarch64-musl 宿主工具
 两条路线都产出「LLVM 安装目录」，之后走同一个打包步骤：
 
 ```sh
-scripts/fetch-ndk.sh                                   # 下载并校验官方 r28b（骨架）
+scripts/fetch-ndk.sh                                   # 下载并校验官方 r28b（骨架）→ ./ndk-r28b
 scripts/build-llvm-cross.sh /path/to/llvm-project      # 路线 A；路线 B 用 build-llvm-native.sh
-scripts/makedk.sh <官方NDK> ./llvm-install out/android-ndk-r28b
+scripts/makedk.sh ./ndk-r28b ./llvm-install out/android-ndk-r28b
 scripts/verify.sh out/android-ndk-r28b                 # 静态检查 + CMake/ndk-build 实编
 ```
+
+`fetch-ndk.sh` 会把 zip 里的 `android-ndk-r28b/` 这一层去掉，**`./ndk-r28b`
+本身就是 NDK 根**（里面有 `source.properties`），可以直接交给 `makedk.sh`。
+重复执行会检测到已解包并跳过，不会重下 688MB。
 
 `makedk.sh` 跑完会打印 `MAKENDK_OK`，并在产物里写好 `MISSING-TOOLS.txt` /
 `BUILD-INFO.txt`；打了 tar 的话还会输出同名 `.sha256`。
@@ -226,6 +230,7 @@ training/
   corpus.sh             默认训练语料（模板/STL/诊断密集的 C++）
   README.md             怎么换成自己的 workload
 tests/
+  fetch-ndk-smoke.sh    fetch-ndk.sh 的离线冒烟测试（假 zip）
   makedk-smoke.sh       makedk.sh 的离线冒烟测试（假 ELF，不需要真 NDK）
   pgo-smoke.sh          pgo.sh 的离线冒烟测试（假 cmake/clang/llvm-profdata）
   CMakeLists.txt        CMake 工具链冒烟测试

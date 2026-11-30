@@ -22,7 +22,22 @@ say() { printf '\n== %s\n' "$*"; }
   exit 1
 }
 
+REPO=$(cd "$(dirname "$0")/.." && pwd)
 SRC=$(cd "$1" 2>/dev/null && pwd) || die "官方 NDK 目录不存在: $1"
+
+# 兼容旧布局：解包后目标目录下还套了一层 android-ndk-r28b/
+if [ ! -f "$SRC/source.properties" ]; then
+  cands=()
+  for p in "$SRC"/*/source.properties; do
+    [ -f "$p" ] && cands+=("$(dirname "$p")")
+  done
+  if [ "${#cands[@]}" = 1 ]; then
+    echo "提示: $SRC 下还套了一层，自动改用 ${cands[0]}"
+    SRC=${cands[0]}
+  elif [ "${#cands[@]}" -gt 1 ]; then
+    die "$SRC 下有多个 NDK 目录，请直接指定其中一个: ${cands[*]}"
+  fi
+fi
 INST=$(cd "$2" 2>/dev/null && pwd) || die "LLVM 安装目录不存在: $2"
 DST=$(realpath -m "$3")
 PACKAGE=${PACKAGE:-1}
@@ -39,9 +54,11 @@ STRIP_EXTRA=${STRIP_EXTRA:-1}
   || die "官方 NDK 里没有 toolchains/llvm/prebuilt/$PREL/bin（要用官方 linux 版骨架）"
 
 # 输出目录保护：这里一旦 rm -rf 不可逆
+# 注意只拒 $HOME 本身，不拒它的子目录——正常用法就是输出到 ~/android-ndk-aarch64/out/
 case $DST in
-  /|"$HOME"|"$HOME"/*) die "拒绝把输出目录设为 $DST" ;;
+  /|"$HOME"|"$REPO") die "拒绝把输出目录设为 $DST" ;;
 esac
+case "$REPO" in "$DST"/*) die "输出目录 $DST 包含了仓库本身" ;; esac
 [ "$DST" != "$SRC" ] && [ "$DST" != "$INST" ] || die "输出目录不能与输入目录相同"
 case "$SRC"  in "$DST"/*) die "输出目录 $DST 包含了输入 NDK $SRC" ;; esac
 case "$INST" in "$DST"/*) die "输出目录 $DST 包含了 LLVM 安装目录 $INST" ;; esac
