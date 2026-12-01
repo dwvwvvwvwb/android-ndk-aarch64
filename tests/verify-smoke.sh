@@ -43,6 +43,9 @@ PY
 
 printf 'Pkg.Revision = 28.1.13356709\n' >"$NDK/source.properties"
 printf 'BUILD-INFO\n' >"$NDK/BUILD-INFO.txt"
+mkdir -p "$NDK/toolchains/llvm/prebuilt/linux-x86_64/lib/cmake/llvm"
+printf 'set(PACKAGE_VERSION "19.1.7")\n' \
+  >"$NDK/toolchains/llvm/prebuilt/linux-x86_64/lib/cmake/llvm/LLVMConfigVersion.cmake"
 printf '## 未包含\n  lldb\n  clangd\n' >"$NDK/MISSING-TOOLS.txt"
 mkdir -p "$NDK/toolchains/llvm/prebuilt/linux-x86_64/python3/bin"
 printf '#!/bin/sh\nexec python3 "$@"\n' >"$NDK/toolchains/llvm/prebuilt/linux-x86_64/python3/bin/python3"
@@ -55,7 +58,7 @@ cat "$T/v.log" | sed 's/^/    /'
 
 check "退出码 0" test "$RC" = 0
 check "识别到宿主不是 aarch64" grep -q 无法执行 "$T/v.log"
-check "版本串从 ELF 读出 19.1.7" grep -q 19\.1\.7 "$T/v.log"
+check "版本从安装元数据读出 19.1.7" grep -q 19\.1\.7 "$T/v.log"
 check "静态链接检查通过" grep -q '^ok$' "$T/v.log"
 check "列出了缺失工具" grep -q MISSING-TOOLS "$T/v.log"
 check "提示实编要去 aarch64" grep -q 实编只能 "$T/v.log"
@@ -86,6 +89,24 @@ with open(p, "wb") as f:
     f.write(e)
 PY
 bash "$ROOT/scripts/verify.sh" "$NDK" --quick >"$T/v3.log" 2>&1 && bad "x86_64 clang 应报错" || ok "x86_64 clang 被拦下"
+
+say "缺版本元数据时不判失败（老包场景）"
+python3 - "$BIN" <<'PY'
+import struct, sys, os
+
+bin_dir = sys.argv[1]
+for name in ("clang-19", "llvm-nm"):   # llvm-nm 在上一个反例里被改成带 INTERP
+    p = os.path.join(bin_dir, name)
+    e = b"\x7fELF" + bytes([2, 1, 1, 0]) + b"\x00" * 8
+    e += struct.pack("<HHIQQQIHHHHHH", 2, 0xB7, 1, 0, 0, 0, 0, 64, 0, 0, 0, 0, 0)
+    with open(p, "wb") as f:
+        f.write(e)
+PY
+rm -f "$NDK/toolchains/llvm/prebuilt/linux-x86_64/lib/cmake/llvm/LLVMConfigVersion.cmake"
+RC=0
+bash "$ROOT/scripts/verify.sh" "$NDK" --quick >"$T/v4.log" 2>&1 || RC=$?
+check "退出码 0" test "$RC" = 0
+check "明说拿不到版本" grep -q 拿不到版本串 "$T/v4.log"
 
 printf '\n通过 %d 项，失败 %d 项\n' "$PASS" "$FAIL"
 [ "$FAIL" = 0 ] || exit 1

@@ -59,16 +59,29 @@ is_dynamic() {
 }
 
 say "clang 版本与宿主架构"
+VER=
 if [ "$CAN_EXEC" = 1 ]; then
   "$BIN/clang" --version | head -2
   VER=$("$BIN/clang" --version | head -1)
 else
-  # 从二进制里捞版本串：clang 的 --version 输出是编译进 .rodata 的常量
-  VER=$(grep -a -o 'clang version 19\.[0-9][0-9.]*' "$BIN/clang-19" 2>/dev/null | head -1 || true)
-  echo "宿主 $HOST 无法执行 aarch64 二进制，版本串改为从 ELF 里读取"
-  echo "  ${VER:-<未找到>}"
+  # 宿主跑不了 aarch64 二进制时，别去 grep 二进制里的版本串：
+  # clang 的 --version 是运行时把 "clang version " 和 "19.1.7" 两个常量拼起来的，
+  # 它们不一定相邻，grep 匹配不到完整串。改读安装时生成的 CMake 版本文件。
+  echo "宿主 $HOST 无法执行 aarch64 二进制，版本取自安装元数据"
+  VF=$NDK/toolchains/llvm/prebuilt/$PREL/lib/cmake/llvm/LLVMConfigVersion.cmake
+  if [ -f "$VF" ]; then
+    VNUM=$(sed -n 's/^set(PACKAGE_VERSION "\([0-9][0-9.a-zA-Z]*\)")$/\1/p' "$VF" | head -1 || true)
+    [ -n "$VNUM" ] && VER="clang version $VNUM"
+  fi
+  echo "  ${VER:-<无法确定>}"
 fi
-printf '%s' "$VER" | grep -q 'clang version 19\.' || die "clang 版本不是 19.x（读到: ${VER:-无}）"
+
+if [ -n "$VER" ]; then
+  printf '%s' "$VER" | grep -q 'clang version 19\.' || die "clang 版本不是 19.x（读到: $VER）"
+else
+  echo "  提示: 拿不到版本串（非 aarch64 宿主且缺 LLVMConfigVersion.cmake），此处不判失败"
+  echo "        到 aarch64 上跑 scripts/verify.sh <NDK> 可确认；或看 BUILD-INFO.txt"
+fi
 for t in clang clang++ lld ld.lld llvm-ar llvm-strip llvm-objcopy llvm-nm; do
   [ -e "$BIN/$t" ] || die "缺工具: bin/$t"
   file -L "$BIN/$t" | grep -q 'ARM aarch64' || die "bin/$t 不是 aarch64: $(file -L "$BIN/$t")"

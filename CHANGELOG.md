@@ -1,5 +1,18 @@
 # 变更记录
 
+## 2026-12-01（版本串改为读安装元数据）
+
+- **`verify.sh` 在 x86_64 上报「clang 版本不是 19.x（读到: 无）」**：上一版用
+  `grep -a 'clang version 19\.[0-9.]*' bin/clang-19`，但 clang 的 `--version`
+  是运行时把 `"clang version "` 和 `"19.1.7"` 两个字符串常量拼起来的，它们在
+  `.rodata` 里不一定相邻，grep 匹配不到完整串。改为读安装时生成的
+  `lib/cmake/llvm/LLVMConfigVersion.cmake` 里的 `PACKAGE_VERSION`，这个值是准确的。
+- 两级兜底：拿不到版本元数据（老包）时，只提示"到 aarch64 上确认"，**不判失败**，
+  不再因为读不到字符串就拦住整个自检。
+- `makedk.sh` 生成 `BUILD-INFO.txt` 时同一问题：以前在 x86_64 上固定写
+  `clang: 无法执行`，现在优先执行、失败则读 `LLVMConfigVersion.cmake`。
+- `tests/verify-smoke.sh` 增加对应断言（11 项）：版本来自元数据、缺元数据时不失败。
+
 ## 2026-12-01（verify.sh 支持非 aarch64 宿主）
 
 - **`verify.sh --quick` 在 x86_64 上直接崩在 `bin/clang --version`**：

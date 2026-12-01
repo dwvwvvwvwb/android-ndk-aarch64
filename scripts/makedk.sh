@@ -300,7 +300,17 @@ cd "$DST"
 } > MISSING-TOOLS.txt
 echo "  -> $DST/MISSING-TOOLS.txt"
 
-CLANGV=$("$PREB/bin/clang" --version 2>/dev/null | head -1 || echo '无法执行')
+CLANGV=$("$PREB/bin/clang" --version 2>/dev/null | head -1 || true)
+if [ -z "$CLANGV" ]; then
+  # 在 x86_64 上打包时执行不了 aarch64 clang，退回读安装时生成的版本文件
+  VF=$INST/lib/cmake/llvm/LLVMConfigVersion.cmake
+  VNUM=$(sed -n 's/^set(PACKAGE_VERSION "\([0-9][0-9.a-zA-Z]*\)")$/\1/p' "$VF" 2>/dev/null | head -1 || true)
+  if [ -n "$VNUM" ]; then
+    CLANGV="clang version $VNUM（宿主非 aarch64，版本取自 LLVMConfigVersion.cmake）"
+  else
+    CLANGV="无法执行，且未找到 LLVMConfigVersion.cmake"
+  fi
+fi
 cat > BUILD-INFO.txt <<EOF
 Android NDK $(sed -n 's/^Pkg.Revision *= *//p' source.properties)
 宿主架构: aarch64（静态链接 musl 宿主工具）
