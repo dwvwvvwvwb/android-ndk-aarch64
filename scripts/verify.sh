@@ -66,12 +66,22 @@ if [ "$CAN_EXEC" = 1 ]; then
 else
   # 宿主跑不了 aarch64 二进制时，别去 grep 二进制里的版本串：
   # clang 的 --version 是运行时把 "clang version " 和 "19.1.7" 两个常量拼起来的，
-  # 它们不一定相邻，grep 匹配不到完整串。改读安装时生成的 CMake 版本文件。
+  # 它们不一定相邻，grep 匹配不到完整串。改从安装元数据推断。
   echo "宿主 $HOST 无法执行 aarch64 二进制，版本取自安装元数据"
-  VF=$NDK/toolchains/llvm/prebuilt/$PREL/lib/cmake/llvm/LLVMConfigVersion.cmake
+  LIBDIR=$NDK/toolchains/llvm/prebuilt/$PREL/lib
+  VF=$LIBDIR/cmake/llvm/LLVMConfigVersion.cmake
   if [ -f "$VF" ]; then
     VNUM=$(sed -n 's/^set(PACKAGE_VERSION "\([0-9][0-9.a-zA-Z]*\)")$/\1/p' "$VF" | head -1 || true)
     [ -n "$VNUM" ] && VER="clang version $VNUM"
+  fi
+  if [ -z "$VER" ]; then
+    # LLVM_INSTALL_TOOLCHAIN_ONLY=ON 时不装完整 cmake 包，上面那个文件可能没有。
+    # 退而用资源目录名：NDK 里 lib/clang/<major>/ 的 <major> 就是 clang 的 major 版本。
+    CLMAJ=
+    for d in "$LIBDIR"/clang/*/; do
+      [ -d "$d" ] && { CLMAJ=$(basename "$d"); break; }
+    done
+    [ -n "$CLMAJ" ] && VER="clang version $CLMAJ.x（来自 lib/clang/$CLMAJ 资源目录）"
   fi
   echo "  ${VER:-<无法确定>}"
 fi
@@ -79,7 +89,7 @@ fi
 if [ -n "$VER" ]; then
   printf '%s' "$VER" | grep -q 'clang version 19\.' || die "clang 版本不是 19.x（读到: $VER）"
 else
-  echo "  提示: 拿不到版本串（非 aarch64 宿主且缺 LLVMConfigVersion.cmake），此处不判失败"
+  echo "  提示: 拿不到版本串（非 aarch64 宿主，且没有 LLVMConfigVersion.cmake / lib/clang/*），此处不判失败"
   echo "        到 aarch64 上跑 scripts/verify.sh <NDK> 可确认；或看 BUILD-INFO.txt"
 fi
 for t in clang clang++ lld ld.lld llvm-ar llvm-strip llvm-objcopy llvm-nm; do

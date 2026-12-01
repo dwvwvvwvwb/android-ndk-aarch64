@@ -1,5 +1,16 @@
 # 变更记录
 
+## 2026-12-01（版本推断加 lib/clang/<major> 兜底）
+
+- 打包时开了 `LLVM_INSTALL_TOOLCHAIN_ONLY=ON`，LLVM 不会安装完整的
+  `lib/cmake/llvm/` 包，`LLVMConfigVersion.cmake` 可能不存在，
+  `verify.sh` 于是打印「无法确定」。新增第二级兜底：用
+  `lib/clang/<major>/` 资源目录名推断 major 版本（`lib/clang/19` → 19.x）。
+  这个目录 NDK 必然有，比 cmake 文件更稳定。
+- `makedk.sh` 的 `BUILD-INFO.txt` 同样两级兜底，不再写「无法执行」。
+- `verify-smoke.sh` 增加到 13 项：cmake 文件存在、只有资源目录、两者都没有
+  三种情况都覆盖。
+
 ## 2026-12-01（版本串改为读安装元数据）
 
 - **`verify.sh` 在 x86_64 上报「clang 版本不是 19.x（读到: 无）」**：上一版用

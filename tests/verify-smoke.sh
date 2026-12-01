@@ -90,7 +90,7 @@ with open(p, "wb") as f:
 PY
 bash "$ROOT/scripts/verify.sh" "$NDK" --quick >"$T/v3.log" 2>&1 && bad "x86_64 clang 应报错" || ok "x86_64 clang 被拦下"
 
-say "缺版本元数据时不判失败（老包场景）"
+say "无 cmake 版本文件时用 lib/clang/<major>（toolchain-only 安装）"
 python3 - "$BIN" <<'PY'
 import struct, sys, os
 
@@ -103,10 +103,18 @@ for name in ("clang-19", "llvm-nm"):   # llvm-nm 在上一个反例里被改成�
         f.write(e)
 PY
 rm -f "$NDK/toolchains/llvm/prebuilt/linux-x86_64/lib/cmake/llvm/LLVMConfigVersion.cmake"
+mkdir -p "$NDK/toolchains/llvm/prebuilt/linux-x86_64/lib/clang/19/include"
 RC=0
 bash "$ROOT/scripts/verify.sh" "$NDK" --quick >"$T/v4.log" 2>&1 || RC=$?
 check "退出码 0" test "$RC" = 0
-check "明说拿不到版本" grep -q 拿不到版本串 "$T/v4.log"
+check "从资源目录推出 19.x" grep -q '19\.x' "$T/v4.log"
+
+say "完全拿不到版本时只提示、不判失败"
+rm -rf "$NDK/toolchains/llvm/prebuilt/linux-x86_64/lib/clang"
+RC=0
+bash "$ROOT/scripts/verify.sh" "$NDK" --quick >"$T/v5.log" 2>&1 || RC=$?
+check "退出码 0" test "$RC" = 0
+check "明说拿不到版本" grep -q 拿不到版本串 "$T/v5.log"
 
 printf '\n通过 %d 项，失败 %d 项\n' "$PASS" "$FAIL"
 [ "$FAIL" = 0 ] || exit 1

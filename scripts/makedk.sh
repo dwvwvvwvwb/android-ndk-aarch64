@@ -302,13 +302,22 @@ echo "  -> $DST/MISSING-TOOLS.txt"
 
 CLANGV=$("$PREB/bin/clang" --version 2>/dev/null | head -1 || true)
 if [ -z "$CLANGV" ]; then
-  # 在 x86_64 上打包时执行不了 aarch64 clang，退回读安装时生成的版本文件
+  # 在 x86_64 上打包时执行不了 aarch64 clang，退回安装元数据
   VF=$INST/lib/cmake/llvm/LLVMConfigVersion.cmake
   VNUM=$(sed -n 's/^set(PACKAGE_VERSION "\([0-9][0-9.a-zA-Z]*\)")$/\1/p' "$VF" 2>/dev/null | head -1 || true)
   if [ -n "$VNUM" ]; then
     CLANGV="clang version $VNUM（宿主非 aarch64，版本取自 LLVMConfigVersion.cmake）"
   else
-    CLANGV="无法执行，且未找到 LLVMConfigVersion.cmake"
+    # toolchain-only 安装可能不带 cmake 包，用资源目录的 major 版本兜底
+    CLMAJ=
+    for d in "$INST"/lib/clang/*/; do
+      [ -d "$d" ] && { CLMAJ=$(basename "$d"); break; }
+    done
+    if [ -n "$CLMAJ" ]; then
+      CLANGV="clang version $CLMAJ.x（宿主非 aarch64，版本取自 lib/clang/$CLMAJ）"
+    else
+      CLANGV="无法执行，且未找到版本元数据"
+    fi
   fi
 fi
 cat > BUILD-INFO.txt <<EOF
