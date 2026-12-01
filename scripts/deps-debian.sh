@@ -4,6 +4,7 @@
 #   scripts/deps-debian.sh              # 只检查，缺什么打印什么，退出码 1
 #   scripts/deps-debian.sh --install    # 用 apt 装（需要 sudo）
 #   scripts/deps-debian.sh --fetch-musl # 下载 musl.cc 的 aarch64 交叉工具链
+#   scripts/deps-debian.sh --cdda       # 额外检查/安装 CDDA 训练语料的依赖
 #
 # 为什么不做成"跑构建时自动装"：构建脚本可能被 root、可能在没有网络的机器上、
 # 也可能在别人机器上跑。悄悄 apt-get 是不礼貌的，所以默认只检查。
@@ -11,12 +12,13 @@ set -euo pipefail
 
 MODE=check
 FETCH_MUSL=0
+CDDA=0
 MUSL_DIR=${MUSL_DIR:-$HOME/toolchains/aarch64-linux-musl-cross}
 MUSL_URL=${MUSL_URL:-https://musl.cc/aarch64-linux-musl-cross.tgz}
 CMAKE_MIN=3.20
 
 usage() {
-  sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'
 }
 
 while [ $# -gt 0 ]; do
@@ -24,6 +26,7 @@ while [ $# -gt 0 ]; do
     --check) MODE=check ;;
     --install) MODE=install ;;
     --fetch-musl) FETCH_MUSL=1 ;;
+    --cdda) CDDA=1 ;;
     -h | --help) usage; exit 0 ;;
     *) echo "未知参数: $1（--help 看用法）" >&2; exit 2 ;;
   esac
@@ -152,6 +155,26 @@ else
   no "aarch64-linux-musl-gcc（用 --fetch-musl 下载，或自己放一份）"
 fi
 
+if [ "$CDDA" = 1 ]; then
+  echo "== CDDA 训练语料依赖"
+  if pkg-config --exists ncursesw 2>/dev/null; then
+    ok "ncursesw（curses 版必需）"
+  else
+    no "ncursesw 开发包（apt: libncurses-dev）"
+  fi
+  if pkg-config --exists sdl3 2>/dev/null; then
+    sdlv=$(pkg-config --modversion sdl3)
+    if pkg-config --atleast-version=3.4.0 sdl3 2>/dev/null; then
+      ok "SDL3 $sdlv（tiles 版）"
+    else
+      warn "SDL3 $sdlv 低于 3.4.0，tiles 档会被自动跳过（curses 档不受影响）"
+    fi
+  else
+    warn "没有 SDL3，tiles 档会自动跳过。不用管，curses 档已经覆盖绝大部分代码"
+  fi
+  command -v git >/dev/null 2>&1 && ok "git（建 worktree 用）" || no "git"
+fi
+
 echo "== 资源"
 mem_gb=$(awk '/MemTotal/{printf "%d", $2/1024/1024}' /proc/meminfo)
 if [ "${mem_gb:-0}" -lt 8 ]; then
@@ -166,8 +189,9 @@ repo_root=$(cd "$(dirname "$0")/.." && pwd)
 avail_gb=$(df -Pk "$repo_root" | awk 'NR==2{printf "%d", $4/1024/1024}')
 if [ "${avail_gb:-0}" -lt 40 ]; then
   warn "可用磁盘 ${avail_gb}GB（$repo_root 所在分区）。"
-  warn "  路线 A 一个构建目录约 7~10GB；两轮 PGO 峰值 25~40GB。空间不够先用"
-  warn "  scripts/pgo.sh prune 清中间目录，或把 WORK 指到大分区。"
+  warn "  只编 LLVM：两轮 PGO 峰值 25~40GB；"
+  warn "  加编 CDDA 三档：再加 30~50GB（每档源码树 + obj 各 2~4GB，profraw 几个 GB）。"
+  warn "  空间不够先 scripts/pgo.sh prune，或把 WORK 指到大分区。"
 else
   ok "可用磁盘 ${avail_gb}GB（$repo_root 所在分区）"
 fi
@@ -198,6 +222,15 @@ if [ "$MODE" = install ]; then
   fi
   $SUDO apt-get install -y --no-install-recommends clang-19 lld-19 llvm-19 clang-tools-19 ||
     echo "  clang-19 系列安装失败（Debian 11 或更早请先用 backports，见 README）" >&2
+
+  if [ "$CDDA" = 1 ]; then
+    $SUDO apt-get install -y --no-install-recommends libncurses-dev gettext || true
+    # SDL3 只有部分发行版够 3.4.0；装不上就算了，tiles 档训练时会自动跳过
+    $SUDO apt-get install -y --no-install-recommends libsdl3-dev libsdl3-ttf-dev \
+      libsdl3-image-dev libsdl3-mixer-dev glslang-tools >/dev/null 2>&1 || {
+      warn "SDL3 开发包装不上（多半是仓库版本低于 3.4.0），tiles 档会被跳过"
+    }
+  fi
 
   # Debian/Ubuntu 都只提供版本化的名字，给 PGO 脚本用的裸名补上软链
   for pair in clang-19:clang clang++-19:clang++ ld.lld-19:ld.lld; do
@@ -262,4 +295,10 @@ PGO（clang 交叉，带 profile）：
   export SYSROOT=$SYSROOT_GUESS
   export GCC_TOOLCHAIN=$MUSL_ROOT
   scripts/pgo.sh all --rounds 2 --dry-run
+
+PGO 加真实项目语料（CDDA）：
+  export CDDA_SRC=$HOME/Cataclysm-DDA
+  export CDDA_MODES=curses            # 有 SDL3 就 curses,tiles
+  export ANDROID_NDK_HOME=$HOME/Android/Sdk/ndk/28.1.13356709
+  scripts/pgo.sh status
 EOF

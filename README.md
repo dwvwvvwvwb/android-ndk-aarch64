@@ -212,9 +212,21 @@ scripts/pgo.sh status                     # 看进度；顺带列出各目录占
 scripts/pgo.sh prune                      # 磁盘紧张时删中间构建目录
 ```
 
-两轮 PGO 峰值要 25~40GB 磁盘，构建目录默认在仓库下的 `pgo-work/`；
-空间不够就用 `WORK=/data/pgo-work` 指到大分区。别放 `/tmp`（很多机器上它是
-内存盘，几 GB 就直接 ENOSPC）。
+训练语料默认只有合成 C++，想更贴近真实负载就叠加（见 `training/README.md`）：
+
+```sh
+export CDDA_SRC=~/Cataclysm-DDA                    # 一千多个真实 TU
+export CDDA_MODES=curses                           # 有 SDL3 ≥3.4 就 curses,tiles
+export ANDROID_NDK_HOME=~/Android/Sdk/ndk/28.1.13356709
+scripts/pgo.sh round --rounds 2 --with-llvm-bootstrap   # 再加 LLVM 自举
+```
+
+只编不跑：profile 记录的是 clang 进程，编出来的 `cataclysm` 跑起来记的是它
+自己的 profile。CDDA 三档各用独立 `git worktree`，obj 不互相污染。
+
+两轮 PGO 峰值：只编 LLVM 约 30~45GB，加全语料 80~100GB。构建目录默认在仓库
+下的 `pgo-work/`；空间不够就用 `WORK=/data/pgo-work` 指到大分区。别放 `/tmp`
+（很多机器上它是内存盘，几 GB 就直接 ENOSPC）。
 
 注意：`LLVM_PROFDATA_FILE` 硬性要求编译器是 clang，所以 PGO 这条线**不能用**
 `build-llvm-cross.sh` 里的 musl GCC。细节、时间预算和 BOLT 为什么先不做，见
@@ -233,12 +245,15 @@ scripts/
   verify.sh             成品自检（静态检查 + CMake/ndk-build 实编，支持 --quick）
 training/
   corpus.sh             默认训练语料（模板/STL/诊断密集的 C++）
-  README.md             怎么换成自己的 workload
+  cdda.sh               CDDA 三档语料（curses / tiles / android 交叉）
+  llvm-bootstrap.sh     用插桩 clang 编一遍 LLVM 自身
+  README.md             语料选择、时间与磁盘预算
 tests/
   fetch-ndk-smoke.sh    fetch-ndk.sh 的离线冒烟测试（假 zip）
   makedk-smoke.sh       makedk.sh 的离线冒烟测试（假 ELF，不需要真 NDK）
   verify-smoke.sh       verify.sh 的离线冒烟测试（假成品包，x86_64 上跑 --quick）
   pgo-smoke.sh          pgo.sh 的离线冒烟测试（假 cmake/clang/llvm-profdata）
+  cdda-smoke.sh         cdda.sh 的离线冒烟测试（假 CDDA 树 + worktree）
   CMakeLists.txt        CMake 工具链冒烟测试
   ndk-build/            ndk-build 冒烟测试（Android.mk + Application.mk）
 docs/

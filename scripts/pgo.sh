@@ -13,6 +13,13 @@
 #   scripts/pgo.sh build                     用现有 profile 编最终 aarch64 版
 #   scripts/pgo.sh all --rounds 2            连起来跑
 #   scripts/pgo.sh prune                     删掉中间构建目录（磁盘紧张时用）
+#   scripts/pgo.sh round --with-llvm-bootstrap   顺带用插桩 clang 编一遍 LLVM 自身
+#
+# 训练语料（按需叠加，默认只跑 synthetic corpus）:
+#   CDDA_SRC=~/Cataclysm-DDA CDDA_MODES=curses,tiles scripts/pgo.sh round
+#     curses  原生字符版（一千多个 TU，最有性价比）
+#     tiles   原生 SDL3 图形版（需要 SDL3 >= 3.4.0，缺就自动跳过）
+#     android NDK sysroot 交叉编 aarch64（允许只编过一部分 TU）
 #
 # 通用选项: --dry-run 只打印命令不执行
 #
@@ -20,7 +27,11 @@
 #   LLVM_SRC=<llvm-project 目录>   必填
 #   WORK=./pgo-work                工作目录（中间产物、profile、stamp 都在这里）
 #   JOBS=$(nproc)                  并行度
-#   TRAIN=training/corpus.sh       训练脚本（会被 source 到 PATH 里带插桩 clang 的环境）
+#   TRAIN=training/corpus.sh       合成语料脚本
+#   LLVM_BOOTSTRAP=1               等同 --with-llvm-bootstrap
+#   CDDA_SRC=<CDDA 源码>           可选，给了就在每轮里加编 CDDA
+#   CDDA_MODES=curses,tiles,android  默认 curses
+#   ANDROID_NDK_HOME=<NDK>         android 档要用
 #   HOST_CC=clang HOST_CXX=clang++ 训练阶段编译器，必须是 clang
 #   TARGET_TRIPLE=aarch64-linux-musl
 #   SYSROOT=<musl-cross 的 aarch64-linux-musl 目录>   最终阶段交叉用
@@ -34,6 +45,10 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 WORK=${WORK:-$ROOT/pgo-work}
 JOBS=${JOBS:-$(nproc 2>/dev/null || echo 4)}
 TRAIN=${TRAIN:-$ROOT/training/corpus.sh}
+CDDA_SRC=${CDDA_SRC:-}
+CDDA_MODES=${CDDA_MODES:-curses}
+CDDA_SH=${CDDA_SH:-$ROOT/training/cdda.sh}
+BOOTSTRAP_SH=${BOOTSTRAP_SH:-$ROOT/training/llvm-bootstrap.sh}
 HOST_CC=${HOST_CC:-clang}
 HOST_CXX=${HOST_CXX:-clang++}
 TARGET_TRIPLE=${TARGET_TRIPLE:-aarch64-linux-musl}
@@ -42,6 +57,7 @@ GCC_TOOLCHAIN=${GCC_TOOLCHAIN:-}
 TARGETS=${TARGETS:-AArch64;ARM;X86}
 DRY=0
 ROUNDS=1
+LLVM_BOOTSTRAP=${LLVM_BOOTSTRAP:-0}
 
 die() { echo "[$PROG] 错误: $*" >&2; exit 1; }
 say() { printf '\n== %s\n' "$*"; }
@@ -54,7 +70,7 @@ mark()      { [ "$DRY" = 1 ] || { mkdir -p "$WORK/stamp"; date -u '+%FT%TZ' > "$
 profdata_of(){ echo "$WORK/profdata/round-$1.profdata"; }
 
 usage() {
-  sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'
   exit 1
 }
 
@@ -64,6 +80,7 @@ while [ $# -gt 0 ]; do
     --dry-run) DRY=1 ;;
     --rounds)  ROUNDS=${2:?--rounds 需要数字}; shift ;;
     --rounds=*) ROUNDS=${1#*=} ;;
+    --with-llvm-bootstrap) LLVM_BOOTSTRAP=1 ;;
     -h|--help) usage ;;
     *) die "未知参数: $1" ;;
   esac
@@ -72,7 +89,8 @@ done
 
 require_src() {
   [ -n "${LLVM_SRC:-}" ] || die "请用 LLVM_SRC=<llvm-project 目录> 指定源码"
-  LLVM_SRC=$(cd "$LLVM_SRC" && pwd) || die "LLVM_SRC 不存在"
+  [ -d "$LLVM_SRC" ] || die "LLVM_SRC 不是目录: $LLVM_SRC"
+  LLVM_SRC=$(cd "$LLVM_SRC" && pwd) || die "进不去 LLVM_SRC"
   [ -f "$LLVM_SRC/llvm/CMakeLists.txt" ] || die "$LLVM_SRC 下没有 llvm/CMakeLists.txt"
 }
 
@@ -86,6 +104,14 @@ preflight_train() {
   grep -q 'LLVM_BUILD_INSTRUMENTED' "$LLVM_SRC/llvm/cmake/modules/HandleLLVMOptions.cmake" \
     || die "源码里找不到 LLVM_BUILD_INSTRUMENTED，上游可能改名了，先确认再改脚本"
   [ -f "$TRAIN" ] || die "训练脚本不存在: $TRAIN"
+  if [ "$LLVM_BOOTSTRAP" = 1 ] && [ ! -f "$BOOTSTRAP_SH" ]; then
+    die "找不到 $BOOTSTRAP_SH"
+  fi
+  if [ -n "$CDDA_SRC" ]; then
+    CDDA_SRC=$(cd "$CDDA_SRC" 2>/dev/null && pwd) || die "CDDA_SRC 不存在"
+    [ -f "$CDDA_SRC/Makefile" ] || die "$CDDA_SRC 下没有 Makefile，不是 CDDA 源码树"
+    [ -f "$CDDA_SH" ] || die "找不到 $CDDA_SH"
+  fi
 }
 
 preflight_final() {
@@ -137,16 +163,44 @@ train_build() {  # $1=轮次 $2=可选的上一轮 profdata
 
 train_run() {  # $1=轮次
   local r=$1 b=$WORK/train-build-r$1
-  say "第 $r 轮：跑训练（$TRAIN）"
+  say "第 $r 轮：跑训练（$TRAIN${CDDA_SRC:+ + CDDA:$CDDA_MODES}）"
   if stamped "train-run-r$1"; then echo "  已完成，跳过"; return; fi
+  # %m 让同一二进制的所有进程写同一个文件，runtime 内部加锁在线合并。
+  # 不用 %p 是因为 CDDA 一轮就是上万次 clang 调用，%p 会生成上万个几 MB 的
+  # profraw，光 merge 就要几十分钟，磁盘也扛不住。
+  local pf="$b/profiles/%m.profraw"
   if [ "$DRY" = 1 ]; then
-    echo "  \$ PATH=$b/bin:\$PATH JOBS=$JOBS LLVM_SRC=$LLVM_SRC TRAIN=$TRAIN"
+    echo "  \$ LLVM_PROFILE_FILE=$pf PATH=$b/bin:\$PATH bash $TRAIN"
+    [ "$LLVM_BOOTSTRAP" = 1 ] && echo "  \$ ... bash $BOOTSTRAP_SH（构建目录 $WORK/bootstrap-r$r）"
+    [ -n "$CDDA_SRC" ] && echo "  \$ ... bash $CDDA_SH --src $CDDA_SRC --modes $CDDA_MODES --out $WORK/cdda-r$r"
     echo "  （训练产物写到 $b/profiles/）"
     mark "train-run-r$1"; return
   fi
   rm -rf "$b/profiles"; mkdir -p "$b/profiles"
-  PATH="$b/bin:$PATH" JOBS="$JOBS" LLVM_SRC="$LLVM_SRC" \
-  CLANG="$b/bin/clang" CLANGXX="$b/bin/clang++" bash "$TRAIN"
+  # 用子 shell 里的 export，避免 SC2097 那种"变量只对被调用进程可见"的坑，
+  # 也让 CDDA 的 make 子在进程能继承到 LLVM_PROFILE_FILE。
+  (
+    export PATH="$b/bin:$PATH" JOBS LLVM_SRC
+    export CLANG="$b/bin/clang" CLANGXX="$b/bin/clang++"
+    export LLVM_PROFILE_FILE="$pf"
+    bash "$TRAIN"
+  )
+  if [ "$LLVM_BOOTSTRAP" = 1 ]; then
+    (
+      export PATH="$b/bin:$PATH" JOBS LLVM_SRC
+      export CLANG="$b/bin/clang" CLANGXX="$b/bin/clang++"
+      export LLVM_PROFILE_FILE="$pf" BOOTSTRAP_OUT="$WORK/bootstrap-r$r"
+      bash "$BOOTSTRAP_SH"
+    ) || die "第 $r 轮的 LLVM 自举训练失败（目录 $WORK/bootstrap-r$r）"
+  fi
+  if [ -n "$CDDA_SRC" ]; then
+    (
+      export PATH="$b/bin:$PATH" JOBS
+      export CLANG="$b/bin/clang" CLANGXX="$b/bin/clang++"
+      export LLVM_PROFILE_FILE="$pf" CDDA_OUT="$WORK/cdda-r$r"
+      bash "$CDDA_SH" --src "$CDDA_SRC" --modes "$CDDA_MODES" --jobs "$JOBS"
+    ) || die "第 $r 轮的 CDDA 训练失败（日志在 $WORK/cdda-r$r/）"
+  fi
   mark "train-run-r$1"
 }
 
@@ -220,7 +274,7 @@ status() {
     printf '  profile: %-30s %s\n' "$(basename "$f")" "$(du -h "$f" | cut -f1)"
   done
   local d sz total=0
-  for d in "$WORK"/train-build-* "$WORK"/build-cross "$WORK"/llvm-install-pgo; do
+  for d in "$WORK"/train-build-* "$WORK"/build-cross "$WORK"/llvm-install-pgo "$WORK"/cdda-r* "$WORK"/bootstrap-r*; do
     [ -d "$d" ] || continue
     sz=$(du -sm "$d" 2>/dev/null | cut -f1)
     total=$((total + sz))
@@ -236,11 +290,19 @@ status() {
 # 已经落 stamp 的步骤不会自动重跑，所以删目录是安全的；真要重跑就删对应 stamp。
 prune() {
   [ -d "$WORK" ] || die "工作目录不存在: $WORK"
-  local d sz total=0
-  for d in "$WORK"/train-build-* "$WORK"/build-cross; do
+  local d sz total=0 sub
+  for d in "$WORK"/train-build-* "$WORK"/build-cross "$WORK"/cdda-r* "$WORK"/bootstrap-r*; do
     [ -d "$d" ] || continue
     sz=$(du -sm "$d" 2>/dev/null | cut -f1)
     echo "  删除 $(basename "$d")（${sz}MB）"
+    # CDDA 的构建树是 git worktree，直接 rm 会在 CDDA 的 .git/worktrees 里留脏条目
+    if [ -n "$CDDA_SRC" ] && [ -d "$CDDA_SRC/.git" ]; then
+      for sub in "$d"/*/; do
+        [ -f "$sub/.cdda-ready" ] || continue
+        git -C "$CDDA_SRC" worktree remove --force "${sub%/}" 2>/dev/null || true
+      done
+      git -C "$CDDA_SRC" worktree prune 2>/dev/null || true
+    fi
     rm -rf "$d"
     total=$((total + sz))
   done

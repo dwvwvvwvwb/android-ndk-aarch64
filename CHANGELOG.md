@@ -1,5 +1,26 @@
 # 变更记录
 
+## 2026-12-01（真实项目训练语料：LLVM 自举 + CDDA 三档）
+
+- **`pgo.sh` 的训练阶段其实采不到 profile**：`train_run` 只把插桩 clang 放进
+  `PATH`，没设 `LLVM_PROFILE_FILE`，profile runtime 会往当前目录写
+  `default_*.profraw`，而 `merge_profiles` 在 `$b/profiles/` 下找 —— 必然报
+  「训练脚本可能根本没调用插桩 clang」。现在统一设成
+  `<轮次>/profiles/%m.profraw`：同一二进制的所有进程写同一个文件，runtime
+  加锁在线合并。用 `%p` 会在 CDDA 那种上万次调用的场景下生成上万个几 MB 的
+  profraw，光 merge 就要一小时。
+- 新增 `training/cdda.sh`：按 `doc/c++/COMPILING.md` 编 CDDA 的 `curses` /
+  `tiles` / `android` 三档。每档一个 `git worktree`，因为 CDDA 是原地 make
+  构建、三档 obj 不能复用。`tiles` 缺 SDL3 ≥ 3.4.0 时自动跳过；`android` 用
+  NDK sysroot 交叉，链接基本过不了，能编过多少 TU 就算多少 —— profile 只关心
+  clang 编 TU 的过程，产物能否运行与此无关。
+- 新增 `training/llvm-bootstrap.sh` + `pgo.sh --with-llvm-bootstrap`：用插桩
+  clang 再编一遍 LLVM/Clang 自身，官方发布版的训法，后端覆盖率最高但最慢。
+- `deps-debian.sh --cdda`：检查/安装 ncursesw 与 SDL3（SDL3 版本不够只警告）。
+  磁盘预算提示区分「仅 LLVM」和「加 CDDA」两种峰值。
+- `tests/cdda-smoke.sh`：22 项离线断言，覆盖参数校验、worktree 隔离、
+  dry-run 输出、`pgo.sh` 接线，不需要真源码或 SDL3。
+
 ## 2026-12-01（版本推断加 lib/clang/<major> 兜底）
 
 - 打包时开了 `LLVM_INSTALL_TOOLCHAIN_ONLY=ON`，LLVM 不会安装完整的

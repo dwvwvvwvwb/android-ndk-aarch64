@@ -56,20 +56,28 @@ scripts/pgo.sh all --rounds 2 --dry-run   # 只打印命令，先对一遍参数
 | 阶段 | 大致耗时 | 备注 |
 | --- | --- | --- |
 | 插桩编译 clang（每轮） | 40–80 min | 插桩后 codegen 明显变慢，10 核上大约这个量级 |
-| 跑训练（每轮） | 10–40 min | 取决于 workload；默认语料约 10 min |
-| merge | 秒级 | |
-| 最终交叉构建 | 35–60 min | 带 profile 的优化比普通 Release 慢 |
-| **合计（2 轮）** | **约 3.5–5 h** | 全自动，可挂着睡觉 |
+| 跑训练（每轮·仅合成语料） | 10–20 min | `training/corpus.sh` |
+| 跑训练（每轮·加 LLVM 自举） | +60–90 min | `--with-llvm-bootstrap` |
+| 跑训练（每轮·加 CDDA 三档） | +90–160 min | `CDDA_MODES=curses,tiles,android` |
+| merge | 秒级到几分钟 | 取决于 profraw 总量 |
+| 最终交叉构建 | 35–90 min | 带 profile 的优化比普通 Release 慢 |
+| **合计（2 轮）** | **3.5–5 h（仅合成）/ 6–10 h（全语料）** | 全自动，可挂着睡觉 |
+
+一轮 6 小时听着吓人，但它是「挂机时长」而不是「占用时长」—— 睡前起，醒来收。
 
 ### 磁盘预算（这个更容易踩）
 
 | 内容 | 占用 |
 | --- | --- |
 | `llvm-project` 源码（浅克隆） | 1.5–2 GB |
-| 插桩构建目录（每轮一个） | 6–10 GB |
-| 交叉构建目录 | 6–10 GB |
-| 最终安装目录（TOOLCHAIN_ONLY） | 1–2 GB |
-| **峰值（2 轮）** | **25–40 GB** |
+| 插桩构建目录（每轮一个） | 10–20 GB |
+| LLVM 自举训练目录（每轮一个） | 15–20 GB |
+| CDDA 源码树 + obj（每轮三档） | 10–13 GB |
+| profraw / profdata | 1–3 GB |
+| 交叉构建目录 | 15–25 GB |
+| 最终安装目录（TOOLCHAIN_ONLY） | 3–5 GB |
+| **峰值（2 轮，仅合成语料）** | **30–45 GB** |
+| **峰值（2 轮，全语料）** | **80–100 GB** |
 
 空间不够时用 `scripts/pgo.sh prune` 删掉已完成的中间构建目录（profile、stamp、
 最终产物都保留）。`status` 会列出每个目录的占用，先看清再决定删哪个：
@@ -88,8 +96,17 @@ scripts/pgo.sh prune
 ## 训练语料
 
 决定收益的是 workload 的语言特性分布，不是项目名。默认 `training/corpus.sh`
-编译一批模板/STL/诊断密集的 C++；想更贴自己，用 `TRAIN=./my-workload.sh` 换成
-编译 CDDA 或你的项目（见 `training/README.md`）。
+编译一批模板/STL/诊断密集的 C++；再往上按性价比排：
+
+| 语料 | 开关 | 适合 |
+| --- | --- | --- |
+| 合成 C++ | 默认 | 必跑，吃掉大部分前端热路径 |
+| CDDA `curses` | `CDDA_SRC=... CDDA_MODES=curses` | 一千多个真实 TU，性价比最高 |
+| CDDA `tiles` / `android` | `CDDA_MODES=curses,tiles,android` | 有 SDL3 才编 tiles；android 允许只编过一部分 |
+| LLVM 自举 | `--with-llvm-bootstrap` | 覆盖后端/MC 最全，但最慢 |
+
+要点是**只编不跑**：profile 记录的是 clang 进程，编出来的 `cataclysm` 跑起来
+记的是它自己的 profile，对 clang 没有任何帮助。
 
 采样时注意 `-fprofile-update=atomic` 之类的问题：clang 自身是多线程的，单线程计数器
 会丢数据。LLVM 的 `LLVM_BUILD_INSTRUMENTED=IR` 已经按官方发布流程配好，一般不用改。

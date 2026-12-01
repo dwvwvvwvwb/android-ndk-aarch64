@@ -1,0 +1,239 @@
+#!/usr/bin/env bash
+#
+# CDDA 训练 workload：用插桩 clang 编 Cataclysm-DDA 的真实源码。
+#
+# 为什么编 CDDA 有用：PGO 记录的是 **clang 进程自己** 的执行轨迹。编一个
+# 一千多个 TU 的 C++17 工程，等价于让 clang 把真实项目的重载决议、模板
+# 实例化、诊断、后端优化都走一遍 —— 这正是 NDK 用户天天在干的事。
+# 编出来的 cataclysm 能不能跑、跑起来对不对，跟 profile 无关，所以这里
+# 只编不跑。
+#
+# 三种配置（对应 doc/c++/COMPILING.md）：
+#   curses   Linux 原生字符版        make RELEASE=1 LOCALIZE=0
+#   tiles    Linux 原生 SDL3 图形版  make TILES=1 SOUND=1 RELEASE=1
+#   android  Linux 交叉到 aarch64    NDK sysroot + --target
+#
+# 用法:
+#   training/cdda.sh --src ~/Cataclysm-DDA --modes curses,tiles,android
+#   training/cdda.sh --src ~/Cataclysm-DDA --modes curses --dry-run
+#
+# 由 pgo.sh 调用时环境里已有: CLANG / CLANGXX / JOBS / LLVM_PROFILE_FILE
+#
+# 注意：make 是原地构建（obj 目录在源码树里），三种配置的 .o 不能复用，
+# 这里给每种配置各开一个 git worktree，互不污染，磁盘只多出源码文本。
+set -euo pipefail
+
+PROG=$(basename "$0")
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+OUT=${CDDA_OUT:-$ROOT/pgo-work/cdda}
+JOBS=${JOBS:-$(nproc 2>/dev/null || echo 4)}
+CLANG=${CLANG:-clang}
+CLANGXX=${CLANGXX:-clang++}
+SRC=${CDDA_SRC:-}
+MODES=${CDDA_MODES:-curses}
+NDK=${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}
+ANDROID_API=${ANDROID_API:-24}
+DRY=0
+
+say()  { printf '[%s] %s\n' "$PROG" "$*"; }
+warn() { printf '[%s] 警告: %s\n' "$PROG" "$*" >&2; }
+die()  { printf '[%s] 错误: %s\n' "$PROG" "$*" >&2; exit 1; }
+run()  { if [ "$DRY" = 1 ]; then printf '  $ %s\n' "$*"; else "$@"; fi; }
+
+usage() { sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
+
+while [ $# -gt 0 ]; do
+  case $1 in
+    --src)   SRC=${2:?--src 需要目录}; shift ;;
+    --src=*) SRC=${1#*=} ;;
+    --out)   OUT=${2:?--out 需要目录}; shift ;;
+    --out=*) OUT=${1#*=} ;;
+    --modes) MODES=${2:?--modes 需要值}; shift ;;
+    --modes=*) MODES=${1#*=} ;;
+    --jobs)  JOBS=${2:?--jobs 需要数字}; shift ;;
+    --jobs=*) JOBS=${1#*=} ;;
+    --ndk)   NDK=${2:?--ndk 需要目录}; shift ;;
+    --ndk=*) NDK=${1#*=} ;;
+    --api)   ANDROID_API=${2:?--api 需要数字}; shift ;;
+    --api=*) ANDROID_API=${1#*=} ;;
+    --dry-run) DRY=1 ;;
+    -h|--help) usage ;;
+    *) die "未知参数: $1" ;;
+  esac
+  shift
+done
+
+[ -n "$SRC" ] || die "请用 --src <Cataclysm-DDA 目录> 指定源码"
+SRC=$(cd "$SRC" && pwd) || die "源码目录不存在"
+[ -f "$SRC/Makefile" ] && [ -d "$SRC/src" ] || die "$SRC 不像 CDDA 源码（缺 Makefile 或 src/）"
+
+# --- 前置信息 -------------------------------------------------------------
+cdda_version() {
+  local f
+  for f in "$SRC/src/version.h" "$SRC/src/version.cpp"; do
+    [ -f "$f" ] || continue
+    # "0.H-dev" / "0.G" 这种，取第一个带引号的短字符串
+    grep -hoE '"[0-9][0-9. G-Za-z_-]{0,20}"' "$f" 2>/dev/null | head -1 | tr -d '"' || true
+    return 0
+  done
+}
+_v=$(cdda_version || true)
+say "源码: $SRC（版本 ${_v:-未知}）"
+[ -f "$SRC/doc/c++/COMPILING.md" ] || warn "没找到 doc/c++/COMPILING.md，这可能是很老的 CDDA"
+
+command -v "$CLANGXX" >/dev/null 2>&1 || die "找不到 $CLANGXX"
+"$CLANGXX" --version 2>/dev/null | head -1 | grep -qi clang || die "$CLANGXX 不是 clang"
+
+# --- 每种配置一个独立源码树 ------------------------------------------------
+# git worktree 只多出工作区文件（源码 + data，几百 MB），obj 各自独立。
+# 非 git 源码树退化成完整复制。
+prepare_tree() {  # $1=配置名；成功时向 stdout 打出目录
+  local name=$1
+  local dst=$OUT/$name
+  if [ -e "$dst/.cdda-ready" ]; then printf '%s\n' "$dst"; return 0; fi
+  mkdir -p "$OUT"
+  if [ -e "$dst" ]; then
+    # 上次中途失败留下的目录：make 的 obj 可能是坏的，重建
+    [ "$DRY" = 1 ] || rm -rf "$dst"
+  fi
+  if git -C "$SRC" rev-parse --git-dir >/dev/null 2>&1; then
+    run git -C "$SRC" worktree add --detach --force "$dst" HEAD >&2
+  else
+    say "  非 git 源码，整树复制到 $dst（慢，占用大）"
+    [ "$DRY" = 1 ] || { mkdir -p "$dst"; (cd "$SRC" && tar -cf - --exclude=.git .) | tar -xf - -C "$dst"; }
+  fi
+  [ "$DRY" = 1 ] || : > "$dst/.cdda-ready"
+  printf '%s\n' "$dst"
+}
+
+# --- 三种配置 --------------------------------------------------------------
+
+# 原生构建会用到的公共 make 参数
+make_native() {  # $1=树 $2..=其余参数
+  local tree=$1; shift
+  local log
+  log=$OUT/$(basename "$tree").log
+  say "  日志: $log"
+  if [ "$DRY" = 1 ]; then
+    printf '  $ (cd %s && make -j%s %s)\n' "$tree" "$JOBS" "$*"
+    return 0
+  fi
+  ( cd "$tree" && make -j "$JOBS" "$@" ) >"$log" 2>&1
+}
+
+mode_curses() {
+  local tree; tree=$(prepare_tree curses)
+  say "curses: 原生字符版（ncursesw）"
+  if ! pkg-config --exists ncursesw 2>/dev/null && [ "$DRY" = 0 ]; then
+    warn "pkg-config 找不到 ncursesw，构建很可能失败；先跑 scripts/deps-debian.sh --install --cdda"
+  fi
+  # 不传 TILES/ASTYLE/CCACHE：CDDA 的 Makefile 用 ifdef 判它们，
+  # 写成 TILES=0 也算"定义了"，会误开 tiles 分支。
+  make_native "$tree" \
+    RELEASE=1 LOCALIZE=0 CLANG=1 \
+    CC="$CLANG" CXX="$CLANGXX" || {
+      tail -30 "$OUT/curses.log" >&2
+      die "curses 构建失败（完整日志 $OUT/curses.log）"
+    }
+  [ "$DRY" = 1 ] || say "  ok: $tree/cataclysm"
+}
+
+mode_tiles() {
+  local tree; tree=$(prepare_tree tiles)
+  say "tiles: 原生 SDL3 图形版"
+  # 上游 2026-08 起只有 SDL3，且要求 >= 3.4.0
+  if [ "$DRY" = 0 ]; then
+    if pkg-config --exists sdl3 2>/dev/null; then
+      if ! pkg-config --atleast-version=3.4.0 sdl3 2>/dev/null; then
+        warn "SDL3 版本 $(pkg-config --modversion sdl3)，低于要求的 3.4.0，跳过 tiles"
+        return 0
+      fi
+    elif pkg-config --exists sdl2 2>/dev/null; then
+      say "  只有 SDL2（老版 CDDA），按老版走"
+    else
+      warn "缺 sdl3/sdl2 的 .pc，跳过 tiles（不影响 PGO，只是少一份 workload）"
+      return 0
+    fi
+  fi
+  make_native "$tree" \
+    RELEASE=1 LOCALIZE=0 CLANG=1 TILES=1 SOUND=1 \
+    CC="$CLANG" CXX="$CLANGXX" || {
+      tail -30 "$OUT/tiles.log" >&2
+      warn "tiles 构建失败，跳过（curses 的 profile 已经够用）"
+      return 0
+    }
+  [ "$DRY" = 1 ] || say "  ok: $tree/cataclysm-tiles"
+}
+
+find_ndk_sysroot() {
+  local ndk=$1 p
+  for p in "$ndk/toolchains/llvm/prebuilt/linux-x86_64/sysroot" \
+           "$ndk/toolchains/llvm/prebuilt/linux-aarch64/sysroot"; do
+    [ -d "$p" ] && { printf '%s\n' "$p"; return 0; }
+  done
+  return 1
+}
+
+mode_android() {
+  local tree; tree=$(prepare_tree android)
+  say "android: 交叉到 aarch64-linux-android$ANDROID_API"
+  [ -n "$NDK" ] || { warn "没设 ANDROID_NDK_HOME，跳过 android（这一档本来就不产生额外 profile 价值）"; return 0; }
+  [ -d "$NDK" ] || { warn "NDK 目录不存在: $NDK，跳过 android"; return 0; }
+  local sysroot; sysroot=$(find_ndk_sysroot "$NDK") \
+    || { warn "$NDK 里找不到 NDK sysroot，跳过 android"; return 0; }
+  say "  sysroot: $sysroot"
+
+  local triple="aarch64-linux-android$ANDROID_API"
+  local ccx=("$CLANGXX" "--target=$triple" "--sysroot=$sysroot" "-fuse-ld=lld")
+  local cc=("$CLANG" "--target=$triple" "--sysroot=$sysroot" "-fuse-ld=lld")
+
+  # CDDA 的 Makefile 会按 uname 判 NATIVE=linux64 并塞 -m64，交叉时那是致命的。
+  # 先 dry-run 探一下，探到就直接告诉用户，别浪费时间编一半。
+  if [ "$DRY" = 0 ]; then
+    if ( cd "$tree" && make -n RELEASE=1 CC=cc CXX=c++ 2>/dev/null ) | grep -q -- ' -m64 '; then
+      warn "Makefile 给本机会加 -m64，交叉会失败；android 档只能尽量编，跳过"
+      return 0
+    fi
+  fi
+
+  # 链接基本不可能过（缺 SDL3-android / 本地化资源），所以允许失败：
+  # 只要有一批 TU 编过，clang 的 profile 就已经采到了。
+  local log=$OUT/android.log rc=0
+  if [ "$DRY" = 1 ]; then
+    printf '  $ (cd %s && make -j%s ... CC="%s" CXX="%s")\n' "$tree" "$JOBS" "${cc[*]}" "${ccx[*]}"
+    return 0
+  fi
+  ( cd "$tree" && make -j "$JOBS" -k RELEASE=1 LOCALIZE=0 CLANG=1 \
+      CC="${cc[*]}" CXX="${ccx[*]}" ) >"$log" 2>&1 || rc=$?
+  local objs
+  objs=$(find "$tree/obj" -name '*.o' 2>/dev/null | wc -l)
+  if [ "$objs" -gt 0 ]; then
+    say "  partial ok: 编过 $objs 个 TU（exit=$rc，日志 $log）"
+  else
+    warn "  android 档一个 TU 都没编过（exit=$rc），看 $log 前 20 行："
+    head -20 "$log" >&2 || true
+  fi
+  return 0
+}
+
+# --- 主流程 ----------------------------------------------------------------
+mkdir -p "$OUT"
+IFS=',' read -r -a _modes <<< "$MODES"
+say "配置: ${_modes[*]}   并行: $JOBS   输出: $OUT"
+[ -n "${LLVM_PROFILE_FILE:-}" ] && say "profile: $LLVM_PROFILE_FILE"
+
+for m in "${_modes[@]}"; do
+  case $m in
+    curses)  mode_curses ;;
+    tiles)   mode_tiles ;;
+    android) mode_android ;;
+    all)     mode_curses; mode_tiles; mode_android ;;
+    *) die "未知配置: $m（可选 curses / tiles / android / all）" ;;
+  esac
+done
+
+if [ "$DRY" = 0 ]; then
+  n=$(find "$OUT" -name '*.profraw' 2>/dev/null | wc -l)
+  sz=$(du -sh "$OUT" 2>/dev/null | cut -f1)
+  say "结束：$n 个 profraw，$OUT 共 $sz"
+fi
