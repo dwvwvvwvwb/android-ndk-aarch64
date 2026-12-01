@@ -138,6 +138,16 @@ if [ -n "$CTBLGEN" ]; then ok "clang-tblgen（$CTBLGEN）"; else no "clang-tblge
 if command -v clang >/dev/null 2>&1; then
   ok "clang（$(clang --version | head -1)）"
   command -v clang++ >/dev/null 2>&1 && ok "clang++" || no "clang++"
+  # -fprofile-generate 链接时要 libclang_rt.profile.a。Debian/Ubuntu 把它拆在
+  # libclang-rt-<ver>-dev 里，只装 clang-19 是不带的 —— 缺了会让所有
+  # try_compile 探测静默失败（连 sys/resource.h 都"找不到"），配置出个残废
+  # 的 LLVM，最后卡在第一个链接。
+  rtdir=$(clang -print-runtime-dir 2>/dev/null || true)
+  if [ -n "$rtdir" ] && ls "$rtdir"/libclang_rt.profile*.a >/dev/null 2>&1; then
+    ok "profile runtime（$rtdir）"
+  else
+    no "libclang_rt.profile.a（PGO 插桩必需，apt: libclang-rt-19-dev）"
+  fi
 else
   no "clang（PGO 训练与最终交叉都要用，apt: clang-19）"
 fi
@@ -220,7 +230,9 @@ if [ "$MODE" = install ]; then
       echo "  请手动安装 clang-19/lld-19/llvm-19/clang-tools-19，或从 apt.llvm.org 加源。" >&2
     fi
   fi
-  $SUDO apt-get install -y --no-install-recommends clang-19 lld-19 llvm-19 clang-tools-19 ||
+  # libclang-rt-19-dev 是 -fprofile-generate 的 runtime，缺了 PGO 第一个链接就崩
+  $SUDO apt-get install -y --no-install-recommends \
+    clang-19 lld-19 llvm-19 clang-tools-19 libclang-rt-19-dev ||
     echo "  clang-19 系列安装失败（Debian 11 或更早请先用 backports，见 README）" >&2
 
   if [ "$CDDA" = 1 ]; then

@@ -101,12 +101,34 @@ require_src() {
 # ---------------------------------------------------------------- 前置检查
 # 这些检查故意放在最前面：PGO 一步就要几十分钟，参数错了别等半小时才发现。
 
-preflight_train() {
+# 插桩编译要能链接 libclang_rt.profile.a。缺了不会有醒目的报错：CMake 的所有
+# try_compile 会静默失败（连 sys/resource.h 都显示 not found），配置出一个
+# 功能残缺的 LLVM，最后卡在第一个可执行文件上。所以先编一个最小程序探一下。
+probe_instrumentation() {
+  local d rc=0
+  d=$(mktemp -d 2>/dev/null) || die "mktemp 失败"
+  printf 'int main(){return 0;}\n' > "$d/p.c"
+  # 用 C（不是 C++）：只验 profile runtime，别把 libstdc++ 之类无关依赖扯进来
+  "$HOST_CC" -x c -fprofile-generate="$d" "$d/p.c" -o "$d/p" 2>"$d/log" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    sed -n '1,12p' "$d/log" >&2
+    rm -rf "$d"
+    die "插桩程序链接失败。先看上面链接器的原话；如果是 libclang_rt.profile.a，装：
+       Debian/Ubuntu  sudo apt-get install libclang-rt-19-dev
+       Fedora         sudo dnf install compiler-rt
+       装了还不行就看上面的链接器报错"
+  fi
+  rm -rf "$d"
+  echo "  插桩探针通过（profile runtime 可用）"
+}
+
+preflight_train() {  # $1=0 跳过插桩探针（append 只复用已有 clang，不用再编）
   command -v "$HOST_CXX" >/dev/null 2>&1 || die "找不到 $HOST_CXX"
   "$HOST_CXX" --version 2>/dev/null | head -1 | grep -qi clang \
     || die "训练阶段必须用 clang（$HOST_CXX --version 不是 clang）。LLVM 的 -fprofile-generate=<dir> 只有 clang 支持"
   grep -q 'LLVM_BUILD_INSTRUMENTED' "$LLVM_SRC/llvm/cmake/modules/HandleLLVMOptions.cmake" \
     || die "源码里找不到 LLVM_BUILD_INSTRUMENTED，上游可能改名了，先确认再改脚本"
+  [ "${1:-1}" = 0 ] || probe_instrumentation
   [ -f "$TRAIN" ] || die "训练脚本不存在: $TRAIN"
   if [ "$LLVM_BOOTSTRAP" = 1 ] && [ ! -f "$BOOTSTRAP_SH" ]; then
     die "找不到 $BOOTSTRAP_SH"
@@ -372,7 +394,7 @@ case $CMD in
     ;;
   append)
     require_src
-    preflight_train
+    preflight_train 0
     mkdir -p "$WORK"
     ar=$(latest_round)
     [ "$ar" -gt 0 ] || die "还没有可复用的插桩 clang，直接跑 scripts/pgo.sh round --rounds 1"
@@ -387,7 +409,15 @@ case $CMD in
     preflight_final
     mkdir -p "$WORK"
     pd=$(profdata_of "$ROUNDS")
-    [ "$DRY" = 1 ] || [ -f "$pd" ] || die "找不到 $pd，先跑 scripts/pgo.sh round --rounds $ROUNDS"
+    if [ "$DRY" = 0 ] && [ ! -f "$pd" ]; then
+      echo "找不到 $pd。现有的 profdata：" >&2
+      if ls "$WORK"/profdata/*.profdata >/dev/null 2>&1; then
+        ls -1 "$WORK"/profdata/*.profdata | sed 's/^/  /' >&2
+      else
+        echo "  （一个都没有 —— 训练阶段没跑到 merge，通常是插桩构建先挂了）" >&2
+      fi
+      die "先跑 scripts/pgo.sh round --rounds $ROUNDS"
+    fi
     final_build "$pd"
     ;;
   all)

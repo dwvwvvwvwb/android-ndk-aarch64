@@ -1,5 +1,20 @@
 # 变更记录
 
+## 2026-12-02（插桩构建缺 libclang_rt.profile.a）
+
+- **插桩构建在第一个可执行文件上链接失败**：`cannot find .../lib/clang/19/lib/
+  x86_64-pc-linux-gnu/libclang_rt.profile.a`。`-fprofile-generate` 需要 profile
+  runtime，Debian/Ubuntu 把它拆在 `libclang-rt-19-dev` 里，只装 `clang-19` 没有。
+  这个缺失很阴险：CMake 的 `try_compile` 全部链接失败，于是 `sys/resource.h`、
+  `dlfcn.h` 都被判为 not found，配出个特性残缺的 LLVM，最后才在链接阶段炸。
+- `deps-debian.sh` 增加该包，并用 `clang -print-runtime-dir` 检查
+  `libclang_rt.profile*.a` 是否存在。
+- `pgo.sh` 训练前新增插桩探针：用 `$HOST_CC -fprofile-generate` 编一个最小 C
+  程序并链接，失败立刻给出包名与命令。几十秒暴露，不用等构建跑五十分钟才发现。
+  用 C 而非 C++ 是为了只验 profile runtime，不把 libstdc++ 之类无关依赖扯进来。
+- `pgo.sh build` 找不到 profdata 时列出已有的轮次，并说明"一个都没有=训练阶段
+  没跑到 merge"。
+
 ## 2026-12-02（修 CI 上 cdda 冒烟测试误报）
 
 - **`tests/cdda-smoke.sh` 在 GitHub Actions 上挂了**：ubuntu runner 预装了

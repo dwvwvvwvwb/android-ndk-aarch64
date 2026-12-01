@@ -232,6 +232,24 @@ scripts/pgo.sh round --rounds 2 --with-llvm-bootstrap   # 再加 LLVM 自举
 `build-llvm-cross.sh` 里的 musl GCC。细节、时间预算和 BOLT 为什么先不做，见
 [docs/pgo-bolt.md](docs/pgo-bolt.md)。
 
+### 插桩构建第一个链接就失败
+
+症状是 CMake 阶段出现一堆不可能的结果（`Looking for sys/resource.h - not found`、
+`dlfcn.h - not found`），然后 `Linking CXX executable bin/llvm-min-tblgen` 报
+`cannot find .../libclang_rt.profile.a`。
+
+原因是 `-fprofile-generate` 要链接 profile runtime，而 Debian/Ubuntu 把它拆在单独
+的包里，只装 `clang-19` 是不带的。缺了不会直接报错，而是让所有 `try_compile`
+静默失败，配出一个特性残缺的 LLVM。
+
+```sh
+sudo apt-get install libclang-rt-19-dev     # Fedora: dnf install compiler-rt
+```
+
+装完直接重跑 `scripts/pgo.sh round`，脚本会重新 configure（不会复用旧的缓存）。
+`scripts/deps-debian.sh` 现在会检查这一项，`pgo.sh` 在训练前也会编一个最小插桩
+程序探一次，几十秒就能暴露，不用等五十分钟。
+
 ## 仓库结构
 
 ```
