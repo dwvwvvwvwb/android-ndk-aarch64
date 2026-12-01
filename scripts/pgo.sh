@@ -10,10 +10,14 @@
 # 用法:
 #   scripts/pgo.sh status                    看进度（哪一步已完成）
 #   scripts/pgo.sh round --rounds 2          跑 2 轮采集（第 2 轮用第 1 轮的 profile 插桩）
+#   scripts/pgo.sh append                    追加新语料（复用现有插桩 clang，profile 累加）
 #   scripts/pgo.sh build                     用现有 profile 编最终 aarch64 版
 #   scripts/pgo.sh all --rounds 2            连起来跑
 #   scripts/pgo.sh prune                     删掉中间构建目录（磁盘紧张时用）
 #   scripts/pgo.sh round --with-llvm-bootstrap   顺带用插桩 clang 编一遍 LLVM 自身
+#
+# 加语料不用从头：append 用上一轮的插桩 clang 再跑一遍，profile 按模块签名在线
+# 合并进原文件，然后 build 重出包。前提是 train-build-r<N> 没被 prune 掉。
 #
 # 训练语料（按需叠加，默认只跑 synthetic corpus）:
 #   CDDA_SRC=~/Cataclysm-DDA CDDA_MODES=curses,tiles scripts/pgo.sh round
@@ -161,24 +165,14 @@ train_build() {  # $1=轮次 $2=可选的上一轮 profdata
   mark "train-build-r$r"
 }
 
-train_run() {  # $1=轮次
-  local r=$1 b=$WORK/train-build-r$1
-  say "第 $r 轮：跑训练（$TRAIN${CDDA_SRC:+ + CDDA:$CDDA_MODES}）"
-  if stamped "train-run-r$1"; then echo "  已完成，跳过"; return; fi
+# 实际跑训练的那一段，train_run（清空重跑）和 append（增量累加）共用。
+# $1=插桩构建目录 $2=轮次
+run_workloads() {
+  local b=$1 r=$2
   # %m 让同一二进制的所有进程写同一个文件，runtime 内部加锁在线合并。
   # 不用 %p 是因为 CDDA 一轮就是上万次 clang 调用，%p 会生成上万个几 MB 的
   # profraw，光 merge 就要几十分钟，磁盘也扛不住。
   local pf="$b/profiles/%m.profraw"
-  if [ "$DRY" = 1 ]; then
-    echo "  \$ LLVM_PROFILE_FILE=$pf PATH=$b/bin:\$PATH bash $TRAIN"
-    [ "$LLVM_BOOTSTRAP" = 1 ] && echo "  \$ ... bash $BOOTSTRAP_SH（构建目录 $WORK/bootstrap-r$r）"
-    [ -n "$CDDA_SRC" ] && echo "  \$ ... bash $CDDA_SH --src $CDDA_SRC --modes $CDDA_MODES --out $WORK/cdda-r$r"
-    echo "  （训练产物写到 $b/profiles/）"
-    mark "train-run-r$1"; return
-  fi
-  rm -rf "$b/profiles"; mkdir -p "$b/profiles"
-  # 用子 shell 里的 export，避免 SC2097 那种"变量只对被调用进程可见"的坑，
-  # 也让 CDDA 的 make 子在进程能继承到 LLVM_PROFILE_FILE。
   (
     export PATH="$b/bin:$PATH" JOBS LLVM_SRC
     export CLANG="$b/bin/clang" CLANGXX="$b/bin/clang++"
@@ -201,14 +195,49 @@ train_run() {  # $1=轮次
       bash "$CDDA_SH" --src "$CDDA_SRC" --modes "$CDDA_MODES" --jobs "$JOBS"
     ) || die "第 $r 轮的 CDDA 训练失败（日志在 $WORK/cdda-r$r/）"
   fi
+}
+
+train_run() {  # $1=轮次
+  local r=$1 b=$WORK/train-build-r$1
+  say "第 $r 轮：跑训练（$TRAIN${CDDA_SRC:+ + CDDA:$CDDA_MODES}${LLVM_BOOTSTRAP:++ LLVM 自举}）"
+  if stamped "train-run-r$1"; then echo "  已完成，跳过"; return; fi
+  if [ "$DRY" = 1 ]; then
+    echo "  \$ LLVM_PROFILE_FILE=$b/profiles/%m.profraw PATH=$b/bin:\$PATH bash $TRAIN"
+    [ "$LLVM_BOOTSTRAP" = 1 ] && echo "  \$ ... bash $BOOTSTRAP_SH（构建目录 $WORK/bootstrap-r$r）"
+    [ -n "$CDDA_SRC" ] && echo "  \$ ... bash $CDDA_SH --src $CDDA_SRC --modes $CDDA_MODES --out $WORK/cdda-r$r"
+    echo "  （训练产物写到 $b/profiles/）"
+    mark "train-run-r$1"; return
+  fi
+  rm -rf "$b/profiles"; mkdir -p "$b/profiles"
+  run_workloads "$b" "$r"
   mark "train-run-r$1"
 }
 
-merge_profiles() {  # $1=轮次
-  local r=$1 b=$WORK/train-build-r$1 out
+# 增量追加：用**同一个**插桩 clang 再跑一遍新语料，profile 按模块签名在线合并进
+# 原有文件，已覆盖的代码不会因此丢失，新跑到的路径计数会加上。
+# 之所以必须同一个插桩 clang：PGO 优化过的 clang 会改变 CFG，插桩点哈希跟着变，
+# 跨轮次的 profraw 混进去会匹配不上。
+append_train() {
+  local r=$1 b=$WORK/train-build-r$1
+  [ -d "$b" ] || die "找不到第 $r 轮的插桩构建目录（$b）。可能已 prune，只能重跑 scripts/pgo.sh round"
+  [ -x "$b/bin/clang" ] || die "$b/bin/clang 不在了，只能重跑 scripts/pgo.sh round"
+  say "用第 $r 轮的插桩 clang 追加训练（profile 增量合并，不清空）"
+  if [ "$DRY" = 1 ]; then
+    echo "  \$ LLVM_PROFILE_FILE=$b/profiles/%m.profraw PATH=$b/bin:\$PATH bash $TRAIN"
+    [ -n "$CDDA_SRC" ] && echo "  \$ ... bash $CDDA_SH --src $CDDA_SRC --modes $CDDA_MODES --out $WORK/cdda-r$r"
+    return 0
+  fi
+  mkdir -p "$b/profiles"
+  run_workloads "$b" "$r"
+  # stamp 要清掉，否则 merge 会以为这轮已完成
+  rm -f "$WORK/stamp/train-run-r$r.done" "$WORK/stamp/profdata-r$r.done"
+}
+
+merge_profiles() {  # $1=轮次 $2=force（追加语料时重算）
+  local r=$1 b=$WORK/train-build-r$1 out force=${2:-0}
   out=$(profdata_of "$r")
   say "第 $r 轮：合并 profile -> $out"
-  if stamped "profdata-r$1"; then echo "  已完成，跳过"; return; fi
+  if [ "$force" = 0 ] && stamped "profdata-r$1"; then echo "  已完成，跳过"; return; fi
   mkdir -p "$WORK/profdata"
   [ "$DRY" = 1 ] || {
     # shellcheck disable=SC2012
@@ -312,6 +341,17 @@ prune() {
 
 # ---------------------------------------------------------------- 主流程
 
+latest_round() {
+  local n=0 d k
+  for d in "$WORK"/train-build-r*; do
+    [ -d "$d" ] || continue
+    k=${d##*-r}
+    case $k in ''|*[!0-9]*) continue ;; esac
+    [ "$k" -gt "$n" ] && n=$k
+  done
+  echo "$n"
+}
+
 case $CMD in
   status) status ;;
   prune) prune ;;
@@ -329,6 +369,18 @@ case $CMD in
     echo
     echo "第 $ROUNDS 轮完成。收敛判断：比较相邻两轮 profdata 的函数覆盖率，"
     echo "或者直接看下一轮构建耗时是否还有明显变化；一般 1~2 轮收益就吃完了。"
+    ;;
+  append)
+    require_src
+    preflight_train
+    mkdir -p "$WORK"
+    ar=$(latest_round)
+    [ "$ar" -gt 0 ] || die "还没有可复用的插桩 clang，直接跑 scripts/pgo.sh round --rounds 1"
+    append_train "$ar"
+    merge_profiles "$ar" 1
+    echo
+    echo "profile 已更新到 $(profdata_of "$ar")"
+    echo "重跑 scripts/pgo.sh build --rounds $ar 才会编出带新 profile 的包"
     ;;
   build)
     require_src

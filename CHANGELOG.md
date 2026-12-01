@@ -1,5 +1,18 @@
 # 变更记录
 
+## 2026-12-01（append：PGO 跑完后追加语料）
+
+- 新增 `scripts/pgo.sh append`：复用最近一轮的 `train-build-r<N>`（同一插桩
+  clang），把新语料跑一遍，profile 按模块签名在线累加进原文件，再 `build` 重出包。
+  省掉插桩 clang 重编的 1–1.5 小时。
+- 不能跨轮混 profile：PGO 优化会改 CFG，插桩点哈希随轮次变，r1 的 profraw 喂给
+  r2 的插桩二进制是无效数据。所以 append 严格限制在同一轮；`train-build-r*`
+  被 prune 掉就只能重跑 `round`。
+- `training/cdda.sh` 的 worktree 复用时跟随 `CDDA_SRC` 的新提交；`CDDA_FRESH=1`
+  可强制丢弃构建标记做全量重编（否则 make 增量几乎不产生新的 clang 调用）。
+- `tests/cdda-smoke.sh` 增加到 27 项：append 找不到插桩 clang 时报错、选中正确
+  轮次、不清空已有 profile。
+
 ## 2026-12-01（真实项目训练语料：LLVM 自举 + CDDA 三档）
 
 - **`pgo.sh` 的训练阶段其实采不到 profile**：`train_run` 只把插桩 clang 放进

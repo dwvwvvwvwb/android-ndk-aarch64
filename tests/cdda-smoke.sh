@@ -91,6 +91,27 @@ check "CDDA 用独立轮次目录" 'echo "$out" | grep -q "cdda-r1"'
 _o=$(LLVM_SRC=$TMP/llvm WORK=$TMP/work CDDA_SRC=$TMP/nope "$PGO" round --dry-run 2>&1); rc=$?
 check "CDDA_SRC 无效时前置检查就失败" '[ "$rc" != 0 ]'
 
+# --- append 增量 -----------------------------------------------------------
+echo "== append 增量"
+out=$(LLVM_SRC=$TMP/llvm WORK=$TMP/work2 "$PGO" append --dry-run 2>&1); rc=$?
+check "没有插桩 clang 时 append 报错" '[ "$rc" != 0 ]'
+check "报错提示去跑 round" 'echo "$out" | grep -q "round"'
+
+# 造一个可执行的假插桩 clang，模拟「上一轮构建还在」
+mkdir -p "$TMP/work2/train-build-r1/bin"
+printf '#!/bin/sh
+echo "clang version 19.0.0"
+' > "$TMP/work2/train-build-r1/bin/clang"
+printf '#!/bin/sh
+echo "clang version 19.0.0"
+' > "$TMP/work2/train-build-r1/bin/clang++"
+chmod +x "$TMP/work2/train-build-r1/bin/clang" "$TMP/work2/train-build-r1/bin/clang++"
+out=$(LLVM_SRC=$TMP/llvm WORK=$TMP/work2 CDDA_SRC=$SRC CDDA_MODES=curses \
+      "$PGO" append --dry-run 2>&1); rc=$?
+check "append 选中第 1 轮" 'echo "$out" | grep -q "第 1 轮"'
+check "dry-run 不报错" '[ "$rc" = 0 ]'
+check "append 不清空 profiles（无 rm 提示）" '! echo "$out" | grep -q "rm -rf.*profiles"'
+
 echo
 echo "通过 $PASS 项，失败 $FAIL 项"
 [ "$FAIL" -eq 0 ]

@@ -108,6 +108,15 @@ scripts/pgo.sh prune
 要点是**只编不跑**：profile 记录的是 clang 进程，编出来的 `cataclysm` 跑起来
 记的是它自己的 profile，对 clang 没有任何帮助。
 
+### 跑完之后补语料
+
+`scripts/pgo.sh append` 复用最近一轮的插桩 clang 再跑一遍训练，profile 按模块
+签名在线累加，然后 `build` 重出包。省掉插桩 clang 重编那一小时。
+
+不能跨轮混 profile —— PGO 优化改 CFG，插桩点哈希会变，第 1 轮的 profraw 喂给
+第 2 轮的插桩二进制是无效数据。所以 append 只能用现有 `train-build-r<N>`，
+`prune` 之后就老实重跑 `round`。
+
 采样时注意 `-fprofile-update=atomic` 之类的问题：clang 自身是多线程的，单线程计数器
 会丢数据。LLVM 的 `LLVM_BUILD_INSTRUMENTED=IR` 已经按官方发布流程配好，一般不用改。
 

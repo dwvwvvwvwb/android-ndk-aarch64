@@ -69,6 +69,31 @@ llvm-install-pgo/ 3–5 GB
 每个阶段完成写 `pgo-work/stamp/<名字>.done`，中断后重跑同一条命令会跳过已完成
 部分。空间紧张时 `scripts/pgo.sh prune` 只删中间构建目录，profile 和 stamp 保留。
 
+## PGO 跑完之后还能加语料吗
+
+能，而且不用从插桩 clang 重来。前提只有一条：**复用同一个插桩 clang**。
+
+PGO 优化过的 clang 会改控制流（内联、展开），插桩点哈希跟着变。第 1 轮的
+profraw 和第 2 轮的插桩 clang 是两套哈希，混在一起是垃圾数据。所以追加必须
+落在同一个 `train-build-r<N>` 上。
+
+```sh
+# 前提：pgo-work/train-build-r2 还在（没被 prune 删掉）
+export CDDA_SRC=~/Cataclysm-DDA CDDA_MODES=curses,tiles
+scripts/pgo.sh append          # 用第 2 轮的 clang 再跑一遍，profile 累加
+scripts/pgo.sh build --rounds 2
+```
+
+成本只有「新增语料的编译时间 + merge + 最终构建」，省掉最贵的插桩 clang 重编
+（1–1.5 小时）。profile 之所以能累加：`%m` 按模块签名分文件，runtime 打开已存在
+的文件会先读入再合并，重跑不会丢掉已有覆盖。
+
+两个注意点：
+
+- CDDA 的 worktree 默认复用（make 增量），只编改动的文件；想强制全量重编加
+  `CDDA_FRESH=1`，否则新语料带来的编译量可能少得可怜。
+- 已经 `prune` 掉 `train-build-r*` 就没法 append 了，只能 `round` 重来。
+
 ## 换成自己的 workload
 
 任何可执行脚本都行，遵守两条约定：

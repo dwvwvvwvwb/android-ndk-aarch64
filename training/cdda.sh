@@ -90,7 +90,20 @@ command -v "$CLANGXX" >/dev/null 2>&1 || die "找不到 $CLANGXX"
 prepare_tree() {  # $1=配置名；成功时向 stdout 打出目录
   local name=$1
   local dst=$OUT/$name
-  if [ -e "$dst/.cdda-ready" ]; then printf '%s\n' "$dst"; return 0; fi
+  if [ -e "$dst/.cdda-ready" ]; then
+    # 复用时源码可能已经往前走了（append 场景），worktree 要跟上；
+    # make 会按时间戳重编受影响的部分。
+    if git -C "$SRC" rev-parse --git-dir >/dev/null 2>&1; then
+      local cur new
+      cur=$(git -C "$dst" rev-parse HEAD 2>/dev/null || true)
+      new=$(git -C "$SRC" rev-parse HEAD 2>/dev/null || true)
+      if [ -n "$new" ] && [ "$cur" != "$new" ]; then
+        say "  源码有新提交（${cur:0:8} -> ${new:0:8}），worktree 跟上" >&2
+        run git -C "$dst" checkout --detach --force "$new" >&2
+      fi
+    fi
+    printf '%s\n' "$dst"; return 0
+  fi
   mkdir -p "$OUT"
   if [ -e "$dst" ]; then
     # 上次中途失败留下的目录：make 的 obj 可能是坏的，重建
@@ -218,6 +231,11 @@ mode_android() {
 
 # --- 主流程 ----------------------------------------------------------------
 mkdir -p "$OUT"
+# append 场景默认复用已有构建树（make 增量），想强制全量重编就 CDDA_FRESH=1
+if [ "${CDDA_FRESH:-0}" = 1 ]; then
+  say "CDDA_FRESH=1：丢弃构建标记，重新全量编译"
+  rm -f "$OUT"/*/.cdda-ready
+fi
 IFS=',' read -r -a _modes <<< "$MODES"
 say "配置: ${_modes[*]}   并行: $JOBS   输出: $OUT"
 [ -n "${LLVM_PROFILE_FILE:-}" ] && say "profile: $LLVM_PROFILE_FILE"
