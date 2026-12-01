@@ -60,8 +60,15 @@ check "curses 和 tiles 用不同 worktree" \
   'echo "$out" | grep -q "worktree add.*out/curses" && echo "$out" | grep -q "worktree add.*out/tiles"'
 check "dry-run 不真的建目录" '[ ! -d "$TMP/out/curses" ]'
 
-out=$("$CDDA" --src "$SRC" --out "$TMP/out" --modes android --dry-run 2>&1)
+# GitHub 的 ubuntu runner 预装了 NDK 并设了 ANDROID_NDK_HOME，这里必须显式清掉，
+# 否则测的就不是「没有 NDK」这条路径了（CI 上就是这么挂的）。
+out=$(ANDROID_NDK_HOME= ANDROID_NDK_ROOT= "$CDDA" --src "$SRC" --out "$TMP/out" --modes android --dry-run 2>&1)
 check "没 NDK 时 android 档只警告不失败" 'echo "$out" | grep -q "跳过 android"'
+
+mkdir -p "$TMP/ndk/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+out=$(ANDROID_NDK_HOME=$TMP/ndk "$CDDA" --src "$SRC" --out "$TMP/ndkout" --modes android --dry-run 2>&1)
+check "给了有效 NDK 就编 android 档" 'echo "$out" | grep -q -- "--target=aarch64-linux-android"'
+check "有 NDK 时不再提示跳过" '! echo "$out" | grep -q "跳过 android"'
 
 # --- 真建 worktree ---------------------------------------------------------
 echo "== worktree 隔离"

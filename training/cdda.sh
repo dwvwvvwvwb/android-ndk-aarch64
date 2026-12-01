@@ -190,7 +190,7 @@ find_ndk_sysroot() {
 mode_android() {
   local tree; tree=$(prepare_tree android)
   say "android: 交叉到 aarch64-linux-android$ANDROID_API"
-  [ -n "$NDK" ] || { warn "没设 ANDROID_NDK_HOME，跳过 android（这一档本来就不产生额外 profile 价值）"; return 0; }
+  [ -n "$NDK" ] || { warn "没设 ANDROID_NDK_HOME / ANDROID_NDK_ROOT，跳过 android（其余档照常跑）"; return 0; }
   [ -d "$NDK" ] || { warn "NDK 目录不存在: $NDK，跳过 android"; return 0; }
   local sysroot; sysroot=$(find_ndk_sysroot "$NDK") \
     || { warn "$NDK 里找不到 NDK sysroot，跳过 android"; return 0; }

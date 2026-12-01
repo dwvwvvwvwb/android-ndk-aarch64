@@ -1,5 +1,15 @@
 # 变更记录
 
+## 2026-12-02（修 CI 上 cdda 冒烟测试误报）
+
+- **`tests/cdda-smoke.sh` 在 GitHub Actions 上挂了**：ubuntu runner 预装了
+  Android NDK 并设了 `ANDROID_NDK_HOME`，脚本于是走进真 NDK 分支、不再打印
+  「跳过 android」，而断言测的正是那句提示。测试现在显式
+  `ANDROID_NDK_HOME= ANDROID_NDK_ROOT=` 清空环境，另加一条反向断言
+  （给假 NDK 时必须真的去编 android 档），两条路径都覆盖。
+- 顺手改掉 `cdda.sh` 里「android 档不产生额外 profile 价值」的错误措辞 ——
+  交叉编译同样是几千次 clang 调用，profile 有效，只是链接过不了。
+
 ## 2026-12-01（append：PGO 跑完后追加语料）
 
 - 新增 `scripts/pgo.sh append`：复用最近一轮的 `train-build-r<N>`（同一插桩
