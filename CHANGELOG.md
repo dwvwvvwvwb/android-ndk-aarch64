@@ -1,5 +1,21 @@
 # 变更记录
 
+## 2026-12-01（verify.sh 支持非 aarch64 宿主）
+
+- **`verify.sh --quick` 在 x86_64 上直接崩在 `bin/clang --version`**：
+  `exec format error`。`--quick` 原本只跳过 CMake / ndk-build，但版本检查
+  仍要执行包里的 aarch64 clang。现在先看 `uname -m`：宿主不是 aarch64 时
+  不执行任何包内二进制，clang 版本串改为从 `bin/clang-19` 的 `.rodata` 里
+  `grep -a` 读出来（实测能拿到 `clang version 19.x`）。
+- 静态链接检查从 `ldd` 改为读 `PT_INTERP`（`readelf -l`）。`ldd` 本质是
+  "试运行"，宿主架构不对时动态/静态都返回失败，会漏掉动态链接的工具；
+  没有 `readelf` 时仍回退 `ldd`。`makedk.sh` 第 6 步自检同步改法。
+- 非 aarch64 且没加 `--quick` 时，明确提示"实编只能在 aarch64 上做"后退出 0，
+  不再抛出难懂的报错。
+- `verify.sh` 目录不存在时给出明确报错，而不是裸的 `cd: 没有那个文件或目录`。
+- 新增 `tests/verify-smoke.sh`（9 项断言，假成品包）：验证 x86_64 上能跑通
+  `--quick`、能识别动态链接与 x86_64 残留。CI 一并跑。
+
 ## 2026-12-01（fetch-ndk 解包不再多套一层）
 
 - **`fetch-ndk.sh` 解包后 `./ndk-r28b/android-ndk-r28b/` 多一层**，导致

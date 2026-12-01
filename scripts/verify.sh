@@ -14,7 +14,10 @@ QUICK=${2:-}
 [ "$NDK_IN" = "--quick" ] && { QUICK=--quick; NDK_IN=${2:?用法: verify.sh <NDK目录> [--quick]}; }
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-NDK=$(cd "$NDK_IN" && pwd)
+NDK=$(cd "$NDK_IN" 2>/dev/null && pwd) || {
+  echo "失败: 目录不存在: $NDK_IN" >&2
+  exit 1
+}
 command -v file >/dev/null 2>&1 || { echo "需要 file 命令（file(1)）" >&2; exit 1; }
 
 say() { printf '\n== %s\n' "$*"; }
@@ -39,9 +42,33 @@ sed -n 's/^Pkg.Revision *= */Pkg.Revision = /p' "$NDK/source.properties" || die 
 echo "prebuilt 目录: $PREL"
 [ -f "$NDK/BUILD-INFO.txt" ] && echo "BUILD-INFO.txt: 有" || echo "BUILD-INFO.txt: 缺（建议重新打包生成）"
 
+# 宿主不是 aarch64 时，产物里的 clang 跑不起来（exec format error）。
+# 这时所有"执行二进制"的检查退化成静态检查，别把它当成包有问题。
+HOST=$(uname -m)
+CAN_EXEC=0
+case $HOST in aarch64 | arm64) CAN_EXEC=1 ;; esac
+
+# 有没有 PT_INTERP 段 → 是否依赖动态 loader。比 ldd 可靠：
+# ldd 是"试运行"，宿主架构不对时只会失败，看不出到底动没动态。
+is_dynamic() {
+  if command -v readelf >/dev/null 2>&1; then
+    readelf -l "$1" 2>/dev/null | grep -q 'INTERP'
+  else
+    ldd "$1" 2>/dev/null | grep -q '=>'
+  fi
+}
+
 say "clang 版本与宿主架构"
-"$BIN/clang" --version | head -2
-"$BIN/clang" --version | grep -q 'clang version 19\.' || die "clang 版本不是 19.x"
+if [ "$CAN_EXEC" = 1 ]; then
+  "$BIN/clang" --version | head -2
+  VER=$("$BIN/clang" --version | head -1)
+else
+  # 从二进制里捞版本串：clang 的 --version 输出是编译进 .rodata 的常量
+  VER=$(grep -a -o 'clang version 19\.[0-9][0-9.]*' "$BIN/clang-19" 2>/dev/null | head -1 || true)
+  echo "宿主 $HOST 无法执行 aarch64 二进制，版本串改为从 ELF 里读取"
+  echo "  ${VER:-<未找到>}"
+fi
+printf '%s' "$VER" | grep -q 'clang version 19\.' || die "clang 版本不是 19.x（读到: ${VER:-无}）"
 for t in clang clang++ lld ld.lld llvm-ar llvm-strip llvm-objcopy llvm-nm; do
   [ -e "$BIN/$t" ] || die "缺工具: bin/$t"
   file -L "$BIN/$t" | grep -q 'ARM aarch64' || die "bin/$t 不是 aarch64: $(file -L "$BIN/$t")"
@@ -53,7 +80,7 @@ BAD=0
 for f in "$BIN"/*; do
   [ -f "$f" ] && [ ! -L "$f" ] || continue
   is_elf "$f" || continue
-  ldd "$f" >/dev/null 2>&1 && { echo "  动态链接: ${f##*/}" >&2; BAD=1; }
+  is_dynamic "$f" && { echo "  动态链接: ${f##*/}" >&2; BAD=1; }
 done
 [ "$BAD" = 0 ] || die "bin/ 里有动态链接的宿主工具，换到别的机器会缺运行库"
 echo "ok"
@@ -91,7 +118,14 @@ else
 fi
 
 if [ "$QUICK" = "--quick" ]; then
-  say "全部静态检查通过（--quick：跳过 CMake / ndk-build 实编）"
+  say "静态检查通过（--quick：跳过 CMake / ndk-build 实编）"
+  echo "  实编只能在 aarch64 上做：ssh 到设备或 Termux 里跑 scripts/verify.sh <NDK目录>"
+  exit 0
+fi
+
+if [ "$CAN_EXEC" = 0 ]; then
+  say "跳过 CMake / ndk-build：宿主是 $HOST，跑不了包里的 aarch64 clang"
+  echo "  静态检查已通过；实编请到 aarch64 机器（或 Termux）上跑，且不要加 --quick"
   exit 0
 fi
 

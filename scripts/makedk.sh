@@ -67,6 +67,16 @@ case "$INST" in "$DST"/*) die "输出目录 $DST 包含了 LLVM 安装目录 $IN
 
 is_elf() { [ "$(head -c4 "$1" 2>/dev/null | od -An -tx1 | tr -d ' \n')" = "7f454c46" ]; }
 
+# 是否依赖动态 loader。用 PT_INTERP 判定，而不是 ldd：
+# 在 x86_64 上 ldd 对 aarch64 二进制只会失败，动态/静态都看不出区别。
+is_dynamic() {
+  if command -v readelf >/dev/null 2>&1; then
+    readelf -l "$1" 2>/dev/null | grep -q 'INTERP'
+  else
+    ldd "$1" 2>/dev/null | grep -q '=>'
+  fi
+}
+
 elf_machine() {  # 读 e_machine（偏移 18，2 字节小端，ELF32/ELF64 同位置）
   local m
   m=$(od -An -tx1 -j18 -N2 "$1" 2>/dev/null | tr -d ' \n') || { echo unknown; return; }
@@ -229,7 +239,7 @@ for f in bin/*; do
   if [ "$(elf_machine "$f")" != aarch64 ]; then
     echo "  非 aarch64: $f（$(elf_machine "$f")）" >&2; BAD=1; continue
   fi
-  if ldd "$f" >/dev/null 2>&1; then
+  if is_dynamic "$f"; then
     echo "  动态链接: $f（缺 aarch64 运行库会跑不起来）" >&2; BAD=1
   fi
 done

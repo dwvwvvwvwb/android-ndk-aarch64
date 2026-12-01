@@ -22,12 +22,14 @@ jobs:
         run: shellcheck -S warning scripts/*.sh tests/*.sh training/*.sh
 
   smoke:
-    # 三个离线冒烟测试：都用假工具，不需要真 NDK / aarch64 / LLVM 源码
+    # 四个离线冒烟测试：都用假工具，不需要真 NDK / aarch64 / LLVM 源码
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: 下载解包冒烟测试
         run: bash tests/fetch-ndk-smoke.sh
+      - name: 成品自检冒烟测试
+        run: bash tests/verify-smoke.sh
       - name: 打包逻辑冒烟测试
         run: bash tests/makedk-smoke.sh
       - name: PGO 编排冒烟测试

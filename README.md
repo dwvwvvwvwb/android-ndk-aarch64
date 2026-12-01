@@ -46,7 +46,7 @@ clang 19.0.0 · lld · 静态 aarch64-musl 宿主工具
 scripts/fetch-ndk.sh                                   # 下载并校验官方 r28b（骨架）→ ./ndk-r28b
 scripts/build-llvm-cross.sh /path/to/llvm-project      # 路线 A；路线 B 用 build-llvm-native.sh
 scripts/makedk.sh ./ndk-r28b ./llvm-install out/android-ndk-r28b
-scripts/verify.sh out/android-ndk-r28b                 # 静态检查 + CMake/ndk-build 实编
+scripts/verify.sh out/android-ndk-r28b --quick   # 任意架构可跑；不加 --quick 需 aarch64
 ```
 
 `fetch-ndk.sh` 会把 zip 里的 `android-ndk-r28b/` 这一层去掉，**`./ndk-r28b`
@@ -55,6 +55,11 @@ scripts/verify.sh out/android-ndk-r28b                 # 静态检查 + CMake/nd
 
 `makedk.sh` 跑完会打印 `MAKENDK_OK`，并在产物里写好 `MISSING-TOOLS.txt` /
 `BUILD-INFO.txt`；打了 tar 的话还会输出同名 `.sha256`。
+
+`verify.sh --quick` 只做静态检查（版本串、ELF 机器类型、静态链接、x86_64 残留、
+清单核对），**在 x86_64 上也能跑**：宿主不是 aarch64 时，版本串改为从 ELF 的
+`.rodata` 里读，不会去执行跑不了的二进制。不加 `--quick` 才会真的用包里的
+clang 编 `tests/` 里的样例，那一步必须在 aarch64 上做。
 
 ### 构建依赖
 
@@ -232,6 +237,7 @@ training/
 tests/
   fetch-ndk-smoke.sh    fetch-ndk.sh 的离线冒烟测试（假 zip）
   makedk-smoke.sh       makedk.sh 的离线冒烟测试（假 ELF，不需要真 NDK）
+  verify-smoke.sh       verify.sh 的离线冒烟测试（假成品包，x86_64 上跑 --quick）
   pgo-smoke.sh          pgo.sh 的离线冒烟测试（假 cmake/clang/llvm-profdata）
   CMakeLists.txt        CMake 工具链冒烟测试
   ndk-build/            ndk-build 冒烟测试（Android.mk + Application.mk）
