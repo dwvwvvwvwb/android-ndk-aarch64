@@ -69,6 +69,9 @@ mkdir -p "$TMP/ndk/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
 out=$(ANDROID_NDK_HOME=$TMP/ndk "$CDDA" --src "$SRC" --out "$TMP/ndkout" --modes android --dry-run 2>&1)
 check "给了有效 NDK 就编 android 档" 'echo "$out" | grep -q -- "--target=aarch64-linux-android"'
 check "有 NDK 时不再提示跳过" '! echo "$out" | grep -q "跳过 android"'
+# -fuse-ld=lld 放进 CC/CXX 会污染每个 -c 编译，CDDA 开着 -Werror，整档必挂。
+check "android 档的 CC/CXX 不带 -fuse-ld" '! echo "$out" | grep -q "fuse-ld=lld.*Wno-unused\|Wno-unused.*fuse-ld=lld"'
+check "CC/CXX 带 -Wno-unused-command-line-argument" 'echo "$out" | grep -q -- "-Wno-unused-command-line-argument"'
 
 # --- 真建 worktree ---------------------------------------------------------
 echo "== worktree 隔离"

@@ -1,5 +1,19 @@
 # 变更记录
 
+## 2026-12-03（android 档整档挂在 -fuse-ld=lld 上）
+
+- **CDDA 的 android 档只编过 37 个 TU**，日志里满屏
+  `argument unused during compilation: '-fuse-ld=lld' [-Werror,-Wunused-command-line-argument]`。
+  原因是 `cdda.sh` 把 `-fuse-ld=lld` 塞进了 `CC`/`CXX`，而它是纯链接期参数：
+  每个 `-c` 编译都会报「参数没用到」，CDDA 的 `WARNINGS` 里有 `-Werror`，
+  于是整个 TU 失败。
+- 改为通过 `LDFLAGS="-fuse-ld=lld"` 传给 make（编译阶段不再出现），并给
+  `CC`/`CXX` 加 `-Wno-unused-command-line-argument` 兜底。
+- 结尾按错误类型归类：日志里 `ncurses.h` not found 的 TU 数量会单独报出来
+  —— NDK 的 sysroot 不含 ncurses，curses 那部分 UI 文件注定跳过，与本地环境无关。
+- `tests/cdda-smoke.sh` 加 2 项断言（CC 里不许出现 `-fuse-ld`、必须带
+  `-Wno-unused-command-line-argument`），共 37 项。
+
 ## 2026-12-03（cdda.sh 谎报「0 个 profraw」）
 
 - **`cdda.sh` 结尾统计的是 `--out` 目录下的 `*.profraw`**，而 profile 实际写在

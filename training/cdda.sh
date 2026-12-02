@@ -197,8 +197,15 @@ mode_android() {
   say "  sysroot: $sysroot"
 
   local triple="aarch64-linux-android$ANDROID_API"
-  local ccx=("$CLANGXX" "--target=$triple" "--sysroot=$sysroot" "-fuse-ld=lld")
-  local cc=("$CLANG" "--target=$triple" "--sysroot=$sysroot" "-fuse-ld=lld")
+  # -fuse-ld=lld 只能出现在链接命令行。放进 CC/CXX 会污染每一次 -c 编译，
+  # 而 CDDA 开着 -Werror，于是每个 TU 都挂在
+  # "argument unused during compilation: '-fuse-ld=lld'" 上 —— 这是 android 档
+  # 只编过几十个 TU 的主因。改用 LDFLAGS 传，编译阶段就干净了。
+  # -Wno-unused-command-line-argument 是保险：Makefile 还会塞别的链接期参数。
+  local ccx=("$CLANGXX" "--target=$triple" "--sysroot=$sysroot" \
+             "-Wno-unused-command-line-argument")
+  local cc=("$CLANG" "--target=$triple" "--sysroot=$sysroot" \
+            "-Wno-unused-command-line-argument")
 
   # CDDA 的 Makefile 会按 uname 判 NATIVE=linux64 并塞 -m64，交叉时那是致命的。
   # 先 dry-run 探一下，探到就直接告诉用户，别浪费时间编一半。
@@ -217,11 +224,19 @@ mode_android() {
     return 0
   fi
   ( cd "$tree" && make -j "$JOBS" -k RELEASE=1 LOCALIZE=0 CLANG=1 \
-      CC="${cc[*]}" CXX="${ccx[*]}" ) >"$log" 2>&1 || rc=$?
+      CC="${cc[*]}" CXX="${ccx[*]}" LDFLAGS="-fuse-ld=lld" ) >"$log" 2>&1 || rc=$?
   local objs
   objs=$(find "$tree/obj" -name '*.o' 2>/dev/null | wc -l)
   if [ "$objs" -gt 0 ]; then
     say "  partial ok: 编过 $objs 个 TU（exit=$rc，日志 $log）"
+    # 最常见的失败是 ncurses.h：Android 的 sysroot 里没有 ncurses（官方 android
+    # 构建走 tiles + 预编译 SDL3），curses 那部分 UI 文件必然编不过。说清楚，
+    # 免得以为是自己环境坏了。
+    local nc
+    nc=$(grep -c 'ncurses\.h.*not found' "$log" 2>/dev/null || true)
+    if [ "${nc:-0}" -gt 0 ]; then
+      say "  其中 $nc 个 TU 缺 ncurses.h —— NDK 的 sysroot 不带 ncurses，这部分注定跳过"
+    fi
   else
     warn "  android 档一个 TU 都没编过（exit=$rc），看 $log 前 20 行："
     head -20 "$log" >&2 || true
