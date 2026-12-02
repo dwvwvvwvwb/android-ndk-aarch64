@@ -120,6 +120,10 @@ scripts/pgo.sh prune
 要点是**只编不跑**：profile 记录的是 clang 进程，编出来的 `cataclysm` 跑起来
 记的是它自己的 profile，对 clang 没有任何帮助。
 
+`TARGETS` 只作用于最终产物。训练用的插桩 clang 跑在本机，必须带本机后端，否则
+CMake 会把 `LLVM_DEFAULT_TARGET_TRIPLE` 置空、`clang --version` 报
+`Target: unknown`，连 host 语料都编不了。`pgo.sh` 会自动补，`TRAIN_TARGETS` 可覆盖。
+
 ### 跑完之后补语料
 
 `scripts/pgo.sh append` 复用现有的插桩 clang 再跑一遍训练，profile 按模块签名

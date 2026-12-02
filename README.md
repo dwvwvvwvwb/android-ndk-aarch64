@@ -219,8 +219,14 @@ scripts/pgo.sh prune                      # 磁盘紧张时删中间构建目录
 export CDDA_SRC=~/Cataclysm-DDA                    # 一千多个真实 TU
 export CDDA_MODES=curses                           # 有 SDL3 ≥3.4 就 curses,tiles
 export ANDROID_NDK_HOME=~/Android/Sdk/ndk/28.1.13356709
+export TARGETS='AArch64;ARM'                       # 只影响最终产物，注意引号
 scripts/pgo.sh round --with-llvm-bootstrap   # 再加 LLVM 自举
 ```
+
+`TARGETS` 只决定最终包编哪些后端。训练用的插桩 clang 跑在本机，会自动补上
+本机后端——少了它 CMake 会把默认 triple 置空，`clang --version` 报
+`Target: unknown`，连 host 语料都编不了。所以 `TARGETS='AArch64;ARM'` 既能让
+最终包只带 aarch64/arm，又不影响训练。
 
 只编不跑：profile 记录的是 clang 进程，编出来的 `cataclysm` 跑起来记的是它
 自己的 profile。CDDA 三档各用独立 `git worktree`，obj 不互相污染。

@@ -136,6 +136,13 @@ check "训练确实调用了插桩 clang（有 profraw）"   "ls \"$WORK\"/train
 # -DLLVM_VP_COUNTERS_PER_SITE（静态构建上游不会拼进去，设了也不生效）。
 check "vp-counters 默认 8"                        "grep -q 'vp-counters-per-site=8' \"$FAKE_LOG\""
 check "vp-counters 用 -Xclang 三段式传给前端"     "grep -q 'Xclang -mllvm -Xclang -vp-counters-per-site=8' \"$FAKE_LOG\""
+
+# 训练用的插桩 clang 跑在本机，必须编进本机后端。少了它 CMake 会把
+# LLVM_DEFAULT_TARGET_TRIPLE 置空，clang --version 报 Target: unknown，
+# 连 host 语料都编不了。
+_ht=$(case $(uname -m) in x86_64|amd64) echo X86 ;; aarch64|arm64) echo AArch64 ;; *) echo X86 ;; esac)
+check "训练插桩构建含本机后端（否则 Target: unknown）" \
+  "grep -q 'LLVM_TARGETS_TO_BUILD=.*$_ht' \"$FAKE_LOG\""
 check "vp-counters 只在 C 和 CXX 各一处（不重复）" \
   "[ \"\$(grep -o 'vp-counters-per-site=8' \"$FAKE_LOG\" | wc -l)\" = 2 ]"
 check "没有误用 LLVM_VP_COUNTERS_PER_SITE"        "[ \"\$(grep -c 'LLVM_VP_COUNTERS_PER_SITE' \"$FAKE_LOG\")\" = 0 ]"

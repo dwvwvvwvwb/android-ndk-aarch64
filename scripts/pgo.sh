@@ -40,6 +40,8 @@
 #   ANDROID_NDK_HOME=<NDK>         android 档要用
 #   HOST_CC=clang HOST_CXX=clang++ 训练阶段编译器，必须是 clang
 #   VP_COUNTERS=8                  value profile 每站点计数器数（6~8，置空关闭）
+#   TARGETS=AArch64;ARM            最终产物编哪些后端（shell 里要加引号）
+#   TRAIN_TARGETS=<同上>           训练用插桩 clang 的后端集；默认 TARGETS + 本机后端
 #   TARGET_TRIPLE=aarch64-linux-musl
 #   SYSROOT=<musl-cross 的 aarch64-linux-musl 目录>   最终阶段交叉用
 #   GCC_TOOLCHAIN=<musl-cross 根目录>                 找 target 的 libstdc++.a 用
@@ -73,6 +75,28 @@ run() {
 }
 
 stamped()   { [ -f "$WORK/stamp/$1.done" ]; }
+
+# 训练用的插桩 clang 跑在本机，必须编进本机后端。少了它，CMake 会把
+# LLVM_DEFAULT_TARGET_TRIPLE 置空，clang --version 报 "Target: unknown"，
+# 连 host 语料都编不了。TARGETS 只决定最终产物编哪些后端。
+host_llvm_target() {
+  case $(uname -m) in
+    x86_64|amd64)        echo X86 ;;
+    aarch64|arm64)       echo AArch64 ;;
+    armv7*|armv8l|armv6*) echo ARM ;;
+    *)                   echo "" ;;
+  esac
+}
+
+train_targets() {
+  local t=${TRAIN_TARGETS:-$TARGETS} h
+  h=$(host_llvm_target)
+  [ -n "$h" ] || { echo "$t"; return 0; }
+  case ";$t;" in
+    *";$h;"*) echo "$t" ;;
+    *)        echo "$t;$h" ;;
+  esac
+}
 mark()      { [ "$DRY" = 1 ] || { mkdir -p "$WORK/stamp"; date -u '+%FT%TZ' > "$WORK/stamp/$1.done"; }; }
 profdata_of(){ echo "$WORK/profdata/round-$1.profdata"; }
 
@@ -211,7 +235,7 @@ train_build() {  # $1=轮次
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_C_COMPILER="$HOST_CC" -DCMAKE_CXX_COMPILER="$HOST_CXX" \
     -DLLVM_ENABLE_PROJECTS="clang;lld" \
-    -DLLVM_TARGETS_TO_BUILD="$TARGETS" \
+    -DLLVM_TARGETS_TO_BUILD="$(train_targets)" \
     -DLLVM_BUILD_INSTRUMENTED=IR \
     -DLLVM_ENABLE_LTO=OFF -DBUILD_SHARED_LIBS=OFF \
     -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_EXAMPLES=OFF \

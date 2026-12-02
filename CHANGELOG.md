@@ -1,5 +1,16 @@
 # 变更记录
 
+## 2026-12-02（TARGETS 裁掉本机后端导致 Target: unknown）
+
+- **`export TARGETS='AArch64;ARM'` 后插桩 clang 报 `Target: unknown`**，corpus 48
+  次编译全部失败。原因：插桩 clang 是 x86_64 二进制、跑在本机，只编了 AArch64/ARM
+  后端时 CMake 无法确定默认 triple，把它置空，clang 连 host 语料都编不了。
+- `pgo.sh` 新增 `TRAIN_TARGETS`（默认 `$TARGETS` + 本机后端，自动去重），只有
+  插桩构建用它；`TARGETS` 仍只决定最终产物。`TRAIN_TARGETS` 可显式覆盖。
+- 已在插桩构建上加回归断言（训练用的 `LLVM_TARGETS_TO_BUILD` 必须含本机后端）。
+- 急救：不用全量重编，在 `train-build-r1` 里
+  `cmake -DLLVM_TARGETS_TO_BUILD='AArch64;ARM;X86' . && ninja` 增量补后端即可。
+
 ## 2026-12-02（训练语料补 aarch64 目标：这才是 NDK 真正干活的地方）
 
 - `training/corpus.sh` 在 `SYSROOT` 可用时，把同一批模板/STL 语料以
