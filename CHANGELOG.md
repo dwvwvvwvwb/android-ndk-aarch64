@@ -1,5 +1,15 @@
 # 变更记录
 
+## 2026-12-03（cdda.sh 谎报「0 个 profraw」）
+
+- **`cdda.sh` 结尾统计的是 `--out` 目录下的 `*.profraw`**，而 profile 实际写在
+  `LLVM_PROFILE_FILE` 指向的 `pgo-work/train-build-r1/profiles/`，所以永远报
+  「结束：0 个 profraw」——看着像 CDDA 训练白跑，其实数据都在。
+- 改为解析 `LLVM_PROFILE_FILE` 的目录并统计那里；没设该变量时明确警告
+  profile 会落到各编译进程的 cwd（`default_*.profraw`）。
+- `tests/cdda-smoke.sh` 加 4 项（真跑一次 cursors、统计指向真实目录、不再报 0、
+  报出实际个数），共 35 项；环境没 clang++ 时自动跳过这组。
+
 ## 2026-12-03（自举后端写死 X86;AArch64，白采 ARM 缺口）
 
 - **`llvm-bootstrap.sh` 的后端写死成 `X86;AArch64`**，不跟随 `TARGETS`。设

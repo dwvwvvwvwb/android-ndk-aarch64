@@ -251,7 +251,19 @@ for m in "${_modes[@]}"; do
 done
 
 if [ "$DRY" = 0 ]; then
-  n=$(find "$OUT" -name '*.profraw' 2>/dev/null | wc -l)
   sz=$(du -sh "$OUT" 2>/dev/null | cut -f1)
-  say "结束：$n 个 profraw，$OUT 共 $sz"
+  # profile 不在 $OUT 里：LLVM_PROFILE_FILE 指到 pgo.sh 的 train-build-r*/profiles/。
+  # 以前这里数 $OUT 下的 profraw，永远是 0，看着像训练白跑。
+  _pfdir=""
+  case ${LLVM_PROFILE_FILE:-} in
+    */*) _pfdir=${LLVM_PROFILE_FILE%/*} ;;
+  esac
+  if [ -n "$_pfdir" ] && [ -d "$_pfdir" ]; then
+    n=$(find "$_pfdir" -name '*.profraw' 2>/dev/null | wc -l)
+    psz=$(du -sh "$_pfdir" 2>/dev/null | cut -f1)
+    say "结束：构建产物 $OUT（$sz）；profile 在 $_pfdir（$n 个 profraw，$psz）"
+  else
+    say "结束：构建产物 $OUT（$sz）"
+    warn "没设 LLVM_PROFILE_FILE，profile runtime 会把 default_*.profraw 写进各编译进程的 cwd"
+  fi
 fi

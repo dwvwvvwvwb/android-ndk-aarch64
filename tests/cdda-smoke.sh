@@ -127,6 +127,22 @@ check "append 选中第 1 轮" 'echo "$out" | grep -q "第 1 轮"'
 check "dry-run 不报错" '[ "$rc" = 0 ]'
 check "append 不清空 profiles（无 rm 提示）" '! echo "$out" | grep -q "rm -rf.*profiles"'
 
+# --- 收尾统计口径 -----------------------------------------------------------
+# profile 写在 LLVM_PROFILE_FILE 指向的目录，不在 --out 里。以前脚本数的是
+# --out 下的 profraw，永远报「0 个 profraw」，看着像训练白跑。
+echo "== profraw 统计口径"
+if command -v clang++ >/dev/null 2>&1; then
+  _pf=$TMP/pfdir; mkdir -p "$_pf"; printf 'x' > "$_pf/x.profraw"
+  out=$(LLVM_PROFILE_FILE="$_pf/%m.profraw" JOBS=2 CLANG=clang CLANGXX=clang++ \
+        "$CDDA" --src "$SRC" --out "$TMP/outstat" --modes curses 2>&1); rc=$?
+  check "真跑一次 curses 成功" '[ "$rc" = 0 ]'
+  check "统计指向真实 profile 目录" 'echo "$out" | grep -q "$_pf"'
+  check "不再谎报「0 个 profraw」" '! echo "$out" | grep -q "0 个 profraw"'
+  check "报告了 profraw 个数" 'echo "$out" | grep -q "1 个 profraw"'
+else
+  echo "  skip  没装 clang++，跳过统计口径真跑"
+fi
+
 echo
 echo "通过 $PASS 项，失败 $FAIL 项"
 [ "$FAIL" -eq 0 ]
