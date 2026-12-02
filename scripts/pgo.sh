@@ -39,6 +39,7 @@
 #   CDDA_MODES=curses,tiles,android  默认 curses
 #   ANDROID_NDK_HOME=<NDK>         android 档要用
 #   HOST_CC=clang HOST_CXX=clang++ 训练阶段编译器，必须是 clang
+#   VP_COUNTERS=8                  value profile 每站点计数器数（6~8，置空关闭）
 #   TARGET_TRIPLE=aarch64-linux-musl
 #   SYSROOT=<musl-cross 的 aarch64-linux-musl 目录>   最终阶段交叉用
 #   GCC_TOOLCHAIN=<musl-cross 根目录>                 找 target 的 libstdc++.a 用
@@ -187,12 +188,24 @@ train_build() {  # $1=轮次
   say "第 $r 轮：插桩编译 x86_64 clang（$b）"
   if stamped "train-build-r1"; then echo "  已完成，跳过"; return; fi
   [ "$DRY" = 1 ] || rm -rf "$b"
-  # value profile 计数器默认每站点 2 个，大函数里容易耗尽（那些
-  # "Running out of static counters" 警告）。只影响间接调用预测的精度，不致命。
+  # value profile 计数器：每个「值剖面站点」分配 N 个槽，记录间接调用目标、
+  # switch 取值、memcpy 大小等的分布。太小时站点观测到的不同值一多就静默丢弃
+  # （只打 "Running out of static counters" 警告），PGO 精度下降；太大则 profraw
+  # 膨胀、插桩 clang 运行时开销变大。所以这是精度/开销的权衡，不是「够用就好、
+  # 越小越好」——溢出是静默的，根本没法事先知道某个站点刚好够用的点在哪。
+  # LLVM 上游 CMake 变量 LLVM_VP_COUNTERS_PER_SITE 默认 1.5（偏保守），社区对
+  # LLVM 这种大项目实践取 6~8（Homebrew 6，ClickHouse/AlmaLinux 8）。我们按 8。
+  # 想覆盖：VP_COUNTERS=10；想关掉：VP_COUNTERS=（置空）。
+  #
+  # 不能用 -DLLVM_VP_COUNTERS_PER_SITE 来设：上游只在 LLVM_LINK_LLVM_DYLIB=ON
+  # （动态链接 LLVM）时才把它拼进编译标志，我们静态构建（BUILD_SHARED_LIBS=OFF）
+  # 不生效。也正因如此，我们自己传的这份不会和上游自动追加的那份撞车 ——
+  # 该选项只能出现一次，重复会报 "may only occur zero or one times!"。
   local vp=()
-  if [ -n "${VP_COUNTERS-6}" ]; then
-    vp+=("-DCMAKE_C_FLAGS=-mllvm -vp-counters-per-site=${VP_COUNTERS-6}")
-    vp+=("-DCMAKE_CXX_FLAGS=-mllvm -vp-counters-per-site=${VP_COUNTERS-6}")
+  if [ -n "${VP_COUNTERS-8}" ]; then
+    local vpf="-Xclang -mllvm -Xclang -vp-counters-per-site=${VP_COUNTERS-8}"
+    vp+=("-DCMAKE_C_FLAGS=$vpf")
+    vp+=("-DCMAKE_CXX_FLAGS=$vpf")
   fi
   run cmake -G Ninja -S "$LLVM_SRC/llvm" -B "$b" \
     -DCMAKE_BUILD_TYPE=Release \

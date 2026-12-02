@@ -62,7 +62,7 @@ check "dry-run 不真的建目录" '[ ! -d "$TMP/out/curses" ]'
 
 # GitHub 的 ubuntu runner 预装了 NDK 并设了 ANDROID_NDK_HOME，这里必须显式清掉，
 # 否则测的就不是「没有 NDK」这条路径了（CI 上就是这么挂的）。
-out=$(ANDROID_NDK_HOME= ANDROID_NDK_ROOT= "$CDDA" --src "$SRC" --out "$TMP/out" --modes android --dry-run 2>&1)
+out=$(ANDROID_NDK_HOME='' ANDROID_NDK_ROOT='' "$CDDA" --src "$SRC" --out "$TMP/out" --modes android --dry-run 2>&1)
 check "没 NDK 时 android 档只警告不失败" 'echo "$out" | grep -q "跳过 android"'
 
 mkdir -p "$TMP/ndk/toolchains/llvm/prebuilt/linux-x86_64/sysroot"

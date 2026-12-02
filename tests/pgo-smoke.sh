@@ -132,6 +132,13 @@ check "round-1.profdata 非空"    "[ -s \"$WORK/profdata/round-1.profdata\" ]"
 check "插桩构建带了 LLVM_BUILD_INSTRUMENTED=IR" "grep -q 'LLVM_BUILD_INSTRUMENTED=IR' \"$FAKE_LOG\""
 check "第 1 轮没用 LLVM_PROFDATA_FILE"          "[ \"\$(head -n \"$N1\" \"$FAKE_LOG\" | grep -c LLVM_PROFDATA_FILE)\" = 0 ]"
 check "训练确实调用了插桩 clang（有 profraw）"   "ls \"$WORK\"/train-build-r1/profiles/*.profraw >/dev/null 2>&1"
+# value profile 计数器：默认 8，走 -Xclang -mllvm -Xclang 三段式，且不能靠
+# -DLLVM_VP_COUNTERS_PER_SITE（静态构建上游不会拼进去，设了也不生效）。
+check "vp-counters 默认 8"                        "grep -q 'vp-counters-per-site=8' \"$FAKE_LOG\""
+check "vp-counters 用 -Xclang 三段式传给前端"     "grep -q 'Xclang -mllvm -Xclang -vp-counters-per-site=8' \"$FAKE_LOG\""
+check "vp-counters 只在 C 和 CXX 各一处（不重复）" \
+  "[ \"\$(grep -o 'vp-counters-per-site=8' \"$FAKE_LOG\" | wc -l)\" = 2 ]"
+check "没有误用 LLVM_VP_COUNTERS_PER_SITE"        "[ \"\$(grep -c 'LLVM_VP_COUNTERS_PER_SITE' \"$FAKE_LOG\")\" = 0 ]"
 
 say "第 2 轮：复用插桩 clang 再跑一遍语料"
 ( cd "$ROOT" && scripts/pgo.sh round --rounds 2 > "$T/r2.log" 2>&1 ) || { bad "第二轮失败"; tail -20 "$T/r2.log"; }
@@ -159,6 +166,12 @@ before=$(wc -l < "$FAKE_LOG")
 check "重跑 build 不重复干活"                    "[ \"\$(wc -l < \"$FAKE_LOG\")\" = \"$before\" ]"
 ( cd "$ROOT" && WORK=$T/pgo-dry scripts/pgo.sh round --dry-run >/dev/null 2>&1 )
 check "--dry-run 不落 stamp"                     "[ ! -d \"$T/pgo-dry/stamp\" ]"
+
+# VP_COUNTERS 覆盖与关闭：置空 = 不传；给数字 = 用该值
+( cd "$ROOT" && WORK=$T/pgo-dry2 VP_COUNTERS='' scripts/pgo.sh round --dry-run > "$T/dry0.log" 2>&1 ) || true
+check "VP_COUNTERS= 关闭 vp-counters"            "! grep -q 'vp-counters-per-site' \"$T/dry0.log\""
+( cd "$ROOT" && WORK=$T/pgo-dry3 VP_COUNTERS=12 scripts/pgo.sh round --dry-run > "$T/dry12.log" 2>&1 ) || true
+check "VP_COUNTERS=N 覆盖默认 8"                 "grep -q 'vp-counters-per-site=12' \"$T/dry12.log\""
 
 say "status"
 ( cd "$ROOT" && scripts/pgo.sh status > "$T/status.log" 2>&1 ) || true

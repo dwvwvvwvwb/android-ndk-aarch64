@@ -126,6 +126,28 @@ scripts/pgo.sh prune
 采样时注意 `-fprofile-update=atomic` 之类的问题：clang 自身是多线程的，单线程计数器
 会丢数据。LLVM 的 `LLVM_BUILD_INSTRUMENTED=IR` 已经按官方发布流程配好，一般不用改。
 
+### value profile 计数器（`-vp-counters-per-site`）
+
+IR PGO 除了记录执行次数，还给每个「值剖面站点」（间接调用、`switch`、`memcpy`
+大小等）分配若干计数器记录取值分布。计数器不够时，多出来的取值被**静默丢弃**，
+只打一条 `Running out of static counters` 警告 —— 构建不会失败，但间接调用的
+profile 变糊，PGO 收益打折。
+
+它不是「够用就好、越小越好」：
+
+- 小 → profraw 小、插桩 clang 快，但站点取值一多就溢出，静默丢信息；
+- 大 → 覆盖更全，但每站点计数数组更大，profraw 膨胀、插桩 clang 变慢；
+- 溢出是静默的，没有「刚好够用」的可靠判据，实践上直接给足。
+
+上游 CMake 变量 `LLVM_VP_COUNTERS_PER_SITE` 默认 `1.5`，但**只在
+`LLVM_LINK_LLVM_DYLIB=ON`（动态链接 LLVM）时才拼进编译标志**，静态构建设了也
+不生效。所以我们自己通过 `CMAKE_C_FLAGS` / `CMAKE_CXX_FLAGS` 传三段式
+`-Xclang -mllvm -Xclang -vp-counters-per-site=8`。
+
+社区对 LLVM 这种大项目取 6~8（Homebrew 6，ClickHouse/AlmaLinux 8），这里默认
+`8`；`VP_COUNTERS=N` 可调，`VP_COUNTERS=` 关闭。该选项只能出现一次，重复会报
+`may only occur zero or one times!`。
+
 ## BOLT：暂时不做
 
 - BOLT 的 profile 与**具体二进制**绑定（build-id / 地址），必须在 aarch64 上采；

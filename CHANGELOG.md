@@ -1,5 +1,24 @@
 # 变更记录
 
+## 2026-12-02（vp-counters-per-site 默认 6→8，改三段式传法）
+
+- 核实 LLVM 19 的 `HandleLLVMOptions.cmake`：上游有 CMake 变量
+  `LLVM_VP_COUNTERS_PER_SITE`（默认 `1.5`），但**只在 `LLVM_LINK_LLVM_DYLIB=ON`
+  （动态链接 LLVM）时才拼进编译标志**。我们静态构建（`BUILD_SHARED_LIBS=OFF`）
+  下它不生效，所以设了等于白设，必须自己传。也正因如此，自己传的这份不会和
+  上游自动追加的那份撞车 —— 该选项只能出现一次，重复会报
+  `may only occur zero or one times!`。
+- 传法改为上游/社区一致的三段式：`-Xclang -mllvm -Xclang -vp-counters-per-site=N`，
+  写进 `CMAKE_C_FLAGS` / `CMAKE_CXX_FLAGS`。实测（cmake 3.28 + clang）确认会
+  原样落到 `flags.make` 且只出现一次。
+- 默认值 `6` → `8`：LLVM 是典型大项目，社区实践 6~8（Homebrew 6，
+  ClickHouse/AlmaLinux 8），按最重的 LLVM 取 8。
+- 文档写清「不是越小越好」：它是精度/开销权衡，溢出是静默丢间接调用目标，
+  没法事先知道某个站点刚好够用的点。
+- `tests/pgo-smoke.sh` 加 4 项断言（默认 8、三段式、C/CXX 各一处不重复、
+  不误用 `LLVM_VP_COUNTERS_PER_SITE`），另加 `VP_COUNTERS=` 关闭与
+  `VP_COUNTERS=N` 覆盖，共 34 项。
+
 ## 2026-12-02（去掉「用上一轮 profile 重新插桩」——clang 根本不允许）
 
 - **`round --rounds 2` 在第 2 轮必定失败**：
