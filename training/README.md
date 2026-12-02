@@ -68,7 +68,14 @@ LLVM_SRC=~/llvm-project scripts/pgo.sh round --with-llvm-bootstrap
 ```
 
 这是官方发布版的训法，覆盖最全（尤其后端和 MC 层），但也是最费时间的一档。
-只编 `clang` 目标 + X86/AArch64 后端，大约 60–90 分钟。
+只编 `clang` 目标，后端跟随 `TARGETS`（再补本机后端），大约 60–90 分钟。
+
+**后端必须跟最终产物一致**。自举时 `-DLLVM_TARGETS_TO_BUILD` 决定「编译 LLVM
+源码里的哪些后端」，也就决定会执行插桩 clang 的哪部分后端代码。如果最终包只带
+`AArch64;ARM`，你却让自举编 X86，那采到的 X86 后端 profile 在最终二进制里
+根本匹配不到，纯属白采。脚本默认继承 `TARGETS` 并补上本机后端（不补的话
+LLVM 的 CMake 会把 `LLVM_DEFAULT_TARGET_TRIPLE` 置空），`BOOTSTRAP_TARGETS`
+可显式覆盖。
 
 如果时间只够跑一次，优先 `corpus.sh + cdda.sh curses`，不要一上来就自举。
 

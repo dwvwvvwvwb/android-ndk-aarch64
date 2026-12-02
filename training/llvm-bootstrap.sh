@@ -18,8 +18,35 @@ CLANG=${CLANG:-clang}
 CLANGXX=${CLANGXX:-clang++}
 LLVM_SRC=${LLVM_SRC:-}
 OUT=${BOOTSTRAP_OUT:-${LLVM_SRC:+$LLVM_SRC/../llvm-bootstrap}}
-TARGETS=${BOOTSTRAP_TARGETS:-X86;AArch64}
 DRY=0
+
+# 自举编哪些后端，决定会执行插桩 clang 的哪部分后端代码 —— 所以要和最终产物
+# 一致，否则采到的 profile 在最终二进制里匹配不到。默认继承调用方的 TARGETS。
+#
+# 但仍要补上本机后端：LLVM 的 CMake 在 host 架构不在 LLVM_TARGETS_TO_BUILD 里
+# 时会把 LLVM_DEFAULT_TARGET_TRIPLE 置空（配置能过，产物那个 clang 却报
+# Target: unknown）。
+host_llvm_target() {
+  case $(uname -m) in
+    x86_64|amd64)         echo X86 ;;
+    aarch64|arm64)        echo AArch64 ;;
+    armv7*|armv8l|armv6*) echo ARM ;;
+    *)                    echo "" ;;
+  esac
+}
+if [ -z "${BOOTSTRAP_TARGETS:-}" ]; then
+  _t=${TARGETS:-AArch64;ARM}
+  _h=$(host_llvm_target)
+  if [ -n "$_h" ]; then
+    case ";$_t;" in
+      *";$_h;"*) BOOTSTRAP_TARGETS=$_t ;;
+      *)         BOOTSTRAP_TARGETS="$_t;$_h" ;;
+    esac
+  else
+    BOOTSTRAP_TARGETS=$_t
+  fi
+fi
+TARGETS=$BOOTSTRAP_TARGETS
 
 say()  { printf '[%s] %s\n' "$PROG" "$*"; }
 warn() { printf '[%s] 警告: %s\n' "$PROG" "$*" >&2; }

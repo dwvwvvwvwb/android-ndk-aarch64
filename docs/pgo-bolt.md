@@ -124,6 +124,10 @@ scripts/pgo.sh prune
 CMake 会把 `LLVM_DEFAULT_TARGET_TRIPLE` 置空、`clang --version` 报
 `Target: unknown`，连 host 语料都编不了。`pgo.sh` 会自动补，`TRAIN_TARGETS` 可覆盖。
 
+自举（`--with-llvm-bootstrap`）也跟随 `TARGETS`：它编的是 LLVM 源码里的哪些后端，
+也就决定会跑插桩 clang 的哪部分后端代码。采一堆最终产物里没有的后端，profile
+只会白占体积。`BOOTSTRAP_TARGETS` 可单独覆盖。
+
 ### 跑完之后补语料
 
 `scripts/pgo.sh append` 复用现有的插桩 clang 再跑一遍训练，profile 按模块签名

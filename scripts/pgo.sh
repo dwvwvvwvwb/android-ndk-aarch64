@@ -42,6 +42,7 @@
 #   VP_COUNTERS=8                  value profile 每站点计数器数（6~8，置空关闭）
 #   TARGETS=AArch64;ARM            最终产物编哪些后端（shell 里要加引号）
 #   TRAIN_TARGETS=<同上>           训练用插桩 clang 的后端集；默认 TARGETS + 本机后端
+#   BOOTSTRAP_TARGETS=<同上>       自举编哪些后端；默认同 TRAIN_TARGETS（须与最终产物一致）
 #   TARGET_TRIPLE=aarch64-linux-musl
 #   SYSROOT=<musl-cross 的 aarch64-linux-musl 目录>   最终阶段交叉用
 #   GCC_TOOLCHAIN=<musl-cross 根目录>                 找 target 的 libstdc++.a 用
@@ -266,7 +267,12 @@ run_workloads() {
     (
       export PATH="$b/bin:$PATH" JOBS LLVM_SRC
       export CLANG="$b/bin/clang" CLANGXX="$b/bin/clang++"
+      # 自举编的是「LLVM 源码里的哪些后端」，决定会走到插桩 clang 的哪部分后端代码。
+      # 必须跟最终产物一致（外加本机后端，让 CMake 能定出 default triple），
+      # 否则采到的后端 profile 在最终二进制里匹配不到，纯属白采。
       export LLVM_PROFILE_FILE="$pf" BOOTSTRAP_OUT="$WORK/bootstrap-r$r"
+      bt=$(train_targets)
+      export BOOTSTRAP_TARGETS="$bt"
       bash "$BOOTSTRAP_SH"
     ) || die "第 $r 轮的 LLVM 自举训练失败（目录 $WORK/bootstrap-r$r）"
   fi
@@ -289,7 +295,8 @@ train_run() {  # $1=轮次（第 2 轮起复用同一份插桩 clang，只多跑
   if stamped "train-run-r$1"; then echo "  已完成，跳过"; return; fi
   if [ "$DRY" = 1 ]; then
     echo "  \$ LLVM_PROFILE_FILE=$b/profiles/%m.profraw PATH=$b/bin:\$PATH bash $TRAIN"
-    [ "$LLVM_BOOTSTRAP" = 1 ] && echo "  \$ ... bash $BOOTSTRAP_SH（构建目录 $WORK/bootstrap-r$r）"
+    [ "$LLVM_BOOTSTRAP" = 1 ] && \
+      echo "  \$ ... bash $BOOTSTRAP_SH（构建目录 $WORK/bootstrap-r$r，后端 $(train_targets)）"
     [ -n "$CDDA_SRC" ] && echo "  \$ ... bash $CDDA_SH --src $CDDA_SRC --modes $CDDA_MODES --out $WORK/cdda-r$r"
     echo "  （训练产物写到 $b/profiles/）"
     mark "train-run-r$1"; return

@@ -1,5 +1,17 @@
 # 变更记录
 
+## 2026-12-03（自举后端写死 X86;AArch64，白采 ARM 缺口）
+
+- **`llvm-bootstrap.sh` 的后端写死成 `X86;AArch64`**，不跟随 `TARGETS`。设
+  `TARGETS='AArch64;ARM'` 时，自举照样编 X86 而不编 ARM：X86 后端采到的 profile
+  在最终产物里根本匹配不到（白采），真正需要的 ARM 后端反而没训。
+- 自举的 `-DLLVM_TARGETS_TO_BUILD` 决定「编译 LLVM 源码里的哪些后端」，也就决定
+  会执行插桩 clang 的哪部分后端代码，必须与最终产物一致。现在默认继承 `TARGETS`
+  并补本机后端（补 host 是因为 LLVM 的 CMake 在 host 不在 target 集里时会把
+  `LLVM_DEFAULT_TARGET_TRIPLE` 置空）；`BOOTSTRAP_TARGETS` 可单独覆盖。
+- `pgo.sh` 的 dry-run 会打印自举实际用的后端，方便核对。
+- `tests/cdda-smoke.sh` 加 2 项断言（自举含本机后端、跟随 `TARGETS` 不写死），共 31 项。
+
 ## 2026-12-02（TARGETS 裁掉本机后端导致 Target: unknown）
 
 - **`export TARGETS='AArch64;ARM'` 后插桩 clang 报 `Target: unknown`**，corpus 48

@@ -93,6 +93,14 @@ check "pgo round --dry-run 退出码 0" '[ "$rc" = 0 ]'
 check "profile 指到 profiles/%m" 'echo "$out" | grep -q "profiles/%m.profraw"'
 check "调用了 cdda.sh" 'echo "$out" | grep -q "cdda.sh --src"'
 check "调用了 llvm-bootstrap.sh" 'echo "$out" | grep -q "llvm-bootstrap.sh"'
+# 自举编哪些后端决定执行插桩 clang 的哪部分后端代码，必须跟最终产物一致
+# （外加本机后端，否则 LLVM 的 CMake 会把 LLVM_DEFAULT_TARGET_TRIPLE 置空）。
+_ht=$(case $(uname -m) in x86_64|amd64) echo X86 ;; aarch64|arm64) echo AArch64 ;; *) echo X86 ;; esac)
+check "自举后端含本机后端" 'echo "$out" | grep -q "后端 .*$_ht"'
+out_t=$(LLVM_SRC=$TMP/llvm WORK=$TMP/work TARGETS='AArch64;ARM' \
+        "$PGO" round --rounds 1 --with-llvm-bootstrap --dry-run 2>&1)
+check "自举后端跟随 TARGETS（不是写死 X86;AArch64）" \
+  'echo "$out_t" | grep -q "后端 AArch64;ARM;$_ht"'
 check "CDDA 用独立轮次目录" 'echo "$out" | grep -q "cdda-r1"'
 
 _o=$(LLVM_SRC=$TMP/llvm WORK=$TMP/work CDDA_SRC=$TMP/nope "$PGO" round --dry-run 2>&1); rc=$?
