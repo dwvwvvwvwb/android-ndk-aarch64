@@ -212,7 +212,8 @@ scripts/pgo.sh status                     # 看进度；顺带列出各目录占
 scripts/pgo.sh prune                      # 磁盘紧张时删中间构建目录
 ```
 
-训练语料默认只有合成 C++，想更贴近真实负载就叠加（见 `training/README.md`）：
+训练语料默认只有合成 C++（**设了 `SYSROOT` 会额外以 aarch64 目标再编一遍，覆盖
+后端 —— 这才是 NDK 真正干活的地方**），想更贴近真实负载就叠加（见 `training/README.md`）：
 
 ```sh
 export CDDA_SRC=~/Cataclysm-DDA                    # 一千多个真实 TU
@@ -224,7 +225,7 @@ scripts/pgo.sh round --with-llvm-bootstrap   # 再加 LLVM 自举
 只编不跑：profile 记录的是 clang 进程，编出来的 `cataclysm` 跑起来记的是它
 自己的 profile。CDDA 三档各用独立 `git worktree`，obj 不互相污染。
 
-两轮 PGO 峰值：只编 LLVM 约 30~45GB，加全语料 80~100GB。构建目录默认在仓库
+PGO 峰值：只编 LLVM 约 30~45GB，加全语料 80~100GB。构建目录默认在仓库
 下的 `pgo-work/`；空间不够就用 `WORK=/data/pgo-work` 指到大分区。别放 `/tmp`
 （很多机器上它是内存盘，几 GB 就直接 ENOSPC）。
 

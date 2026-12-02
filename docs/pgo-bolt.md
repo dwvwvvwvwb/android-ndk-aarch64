@@ -106,10 +106,16 @@ scripts/pgo.sh prune
 
 | 语料 | 开关 | 适合 |
 | --- | --- | --- |
-| 合成 C++ | 默认 | 必跑，吃掉大部分前端热路径 |
+| 合成 C++（host） | 默认 | 必跑，吃掉大部分前端热路径 |
+| 合成 C++（aarch64 目标） | 设了 `SYSROOT` 就自动跑 | 覆盖 aarch64 后端 —— NDK 真正干活的地方 |
 | CDDA `curses` | `CDDA_SRC=... CDDA_MODES=curses` | 一千多个真实 TU，性价比最高 |
 | CDDA `tiles` / `android` | `CDDA_MODES=curses,tiles,android` | 有 SDL3 才编 tiles；android 允许只编过一部分 |
 | LLVM 自举 | `--with-llvm-bootstrap` | 覆盖后端/MC 最全，但最慢 |
+
+**对「NDK 的编译器」来说，最值钱的其实是 aarch64 目标的语料**：前端与 target
+无关，x86_64 host 那遍已经覆盖；但后端按目标走，只有编 aarch64 才进 aarch64 的
+指令选择/寄存器分配。而这个 clang 在 Android 上编的就是 aarch64 代码，训 x86_64
+后端等于白训。所以 `corpus.sh` 在 `SYSROOT` 可用时会额外以 aarch64 目标编一遍。
 
 要点是**只编不跑**：profile 记录的是 clang 进程，编出来的 `cataclysm` 跑起来
 记的是它自己的 profile，对 clang 没有任何帮助。

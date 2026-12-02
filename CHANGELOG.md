@@ -1,5 +1,20 @@
 # 变更记录
 
+## 2026-12-02（训练语料补 aarch64 目标：这才是 NDK 真正干活的地方）
+
+- `training/corpus.sh` 在 `SYSROOT` 可用时，把同一批模板/STL 语料以
+  `--target=$TARGET_TRIPLE --sysroot=$SYSROOT`（有 `GCC_TOOLCHAIN` 就带
+  `--gcc-toolchain`）再编一遍。理由：前端（词法/语义/模板/诊断）与 target 无关，
+  host 那遍已覆盖；**后端**（指令选择、寄存器分配、调度、汇编）按 target 走，
+  只有编 aarch64 才进入。这个 NDK 的 clang 在 Android 上编的就是 aarch64，
+  训 x86_64 后端等于白训。失败只 warn，不影响 host 那遍。
+- `pgo.sh` 的 `run_workloads` 把 `TARGET_TRIPLE` / `SYSROOT` / `GCC_TOOLCHAIN`
+  传进训练环境，corpus 自动接管；不设 `SYSROOT` 就只跑 host，行为向后兼容。
+- 新增 `tests/corpus-smoke.sh`（9 项）：无 SYSROOT 不编 aarch64、有则编 12 个 TU、
+  aarch64 全失败不致命。CI 接入，共六个离线冒烟套件。
+- 文档同步：`training/README.md`、`docs/pgo-bolt.md`、`README.md` 说明
+  「NDK 最该训 aarch64 目标」，以及 tiles 为什么可能不跑（要 SDL3 ≥3.4）。
+
 ## 2026-12-02（vp-counters-per-site 默认 6→8，改三段式传法）
 
 - 核实 LLVM 19 的 `HandleLLVMOptions.cmake`：上游有 CMake 变量

@@ -233,7 +233,9 @@ run_workloads() {
   (
     export PATH="$b/bin:$PATH" JOBS LLVM_SRC
     export CLANG="$b/bin/clang" CLANGXX="$b/bin/clang++"
-    export LLVM_PROFILE_FILE="$pf"
+    # 把交叉目标也传进去：corpus.sh 会用它额外编一遍 aarch64，覆盖后端热路径
+    # （前端与 target 无关，x86_64 那遍已经覆盖了）。
+    export LLVM_PROFILE_FILE="$pf" TARGET_TRIPLE SYSROOT GCC_TOOLCHAIN
     bash "$TRAIN"
   )
   if [ "$LLVM_BOOTSTRAP" = 1 ]; then

@@ -22,7 +22,7 @@ jobs:
         run: shellcheck -S warning scripts/*.sh tests/*.sh training/*.sh
 
   smoke:
-    # 五个离线冒烟测试：都用假工具，不需要真 NDK / aarch64 / LLVM 源码
+    # 六个离线冒烟测试：都用假工具，不需要真 NDK / aarch64 / LLVM 源码
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -36,3 +36,5 @@ jobs:
         run: bash tests/pgo-smoke.sh
       - name: CDDA 训练语料冒烟测试
         run: bash tests/cdda-smoke.sh
+      - name: 合成语料（aarch64 目标）冒烟测试
+        run: bash tests/corpus-smoke.sh
