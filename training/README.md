@@ -23,7 +23,7 @@ PGO 记录的是 **clang 进程自己** 的执行轨迹。所以「训练」= �
 `training/cdda.sh` 对应上游 `doc/c++/COMPILING.md`：
 
 ```sh
-CDDA_SRC=~/Cataclysm-DDA CDDA_MODES=curses,tiles scripts/pgo.sh round --rounds 2
+CDDA_SRC=~/Cataclysm-DDA CDDA_MODES=curses,tiles scripts/pgo.sh round
 ```
 
 | 配置 | 怎么编 | 说明 |
@@ -73,15 +73,15 @@ llvm-install-pgo/ 3–5 GB
 
 能，而且不用从插桩 clang 重来。前提只有一条：**复用同一个插桩 clang**。
 
-PGO 优化过的 clang 会改控制流（内联、展开），插桩点哈希跟着变。第 1 轮的
-profraw 和第 2 轮的插桩 clang 是两套哈希，混在一起是垃圾数据。所以追加必须
-落在同一个 `train-build-r<N>` 上。
+插桩点哈希是在编译插桩产物时确定的。只要插桩 clang 重编过（换了源码、换了
+编译选项、换了 CMake 配置），哈希就变了，旧的 profraw 混进去是垃圾数据。所以
+追加必须落在同一份 `train-build-r1` 上 —— `append` 就是干这个的。
 
 ```sh
 # 前提：pgo-work/train-build-r2 还在（没被 prune 删掉）
 export CDDA_SRC=~/Cataclysm-DDA CDDA_MODES=curses,tiles
-scripts/pgo.sh append          # 用第 2 轮的 clang 再跑一遍，profile 累加
-scripts/pgo.sh build --rounds 2
+scripts/pgo.sh append          # 用同一份插桩 clang 再跑一遍，profile 累加
+scripts/pgo.sh build
 ```
 
 成本只有「新增语料的编译时间 + merge + 最终构建」，省掉最贵的插桩 clang 重编
@@ -92,7 +92,9 @@ scripts/pgo.sh build --rounds 2
 
 - CDDA 的 worktree 默认复用（make 增量），只编改动的文件；想强制全量重编加
   `CDDA_FRESH=1`，否则新语料带来的编译量可能少得可怜。
-- 已经 `prune` 掉 `train-build-r*` 就没法 append 了，只能 `round` 重来。
+- 已经 `prune` 掉 `train-build-r1` 就没法 append 了，只能 `round` 重来。
+- `round --rounds N` 不再重新插桩（clang 不允许插桩与应用 profile 同时进行），
+  它只是把语料跑 N 遍。同一份语料跑两遍对 PGO 没有额外收益，默认 1 就够。
 
 ## 换成自己的 workload
 

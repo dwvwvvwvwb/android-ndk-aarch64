@@ -26,26 +26,32 @@ profile 是在 **IR 层**按「函数名 + CFG 哈希」记的，与机器码地
 **x86_64 上采的 clang profile 可以直接用于 aarch64 的构建**；匹配不上的函数回退到
 静态启发式，不影响可用性。
 
-于是整条迭代链都在 PC 上：
+于是整条链都在 PC 上，而且只有**两阶段**：
 
 ```
 x86_64 插桩 clang ──跑训练──▶ .profraw ──merge──▶ profdata
-        ▲                                          │
-        └──── 用上一轮 profdata 重新插桩 ◀──────────┘   （迭代，1~2 轮就够）
-                                                    │
+     （只编一次）                                    │
                                     最终：clang 交叉到 aarch64，带 profdata
 ```
+
+「用上一轮的 profile 重新插桩、再采一轮」是**做不到**的：clang 硬性禁止同一次
+编译里既 `-fprofile-generate`（IR 插桩）又 `-fprofile-instr-use`（应用 profile），
+会报 `invalid argument '-fprofile-instr-use=' not allowed with
+'-fprofile-generate='`。LLVM 官方发布版也只做两阶段。
+
+所以 `--rounds` 现在的含义是「把语料跑 N 遍让 profile 累加」，不是重新插桩；
+同一份语料跑两遍对 PGO 没有任何额外收益，**默认 1 就够**，想加语料用 `append`。
 
 脚本：`scripts/pgo.sh`
 
 ```sh
 export LLVM_SRC=~/src/llvm-project
 export SYSROOT=/opt/aarch64-linux-musl-cross/aarch64-linux-musl
-scripts/pgo.sh round --rounds 2     # 两轮采集（可中断，重跑会跳过已完成步骤）
-scripts/pgo.sh build --rounds 2     # 出 llvm-install-pgo
+scripts/pgo.sh round                # 插桩 + 采集（可中断，重跑会跳过已完成步骤）
+scripts/pgo.sh build --rounds 1     # 出 llvm-install-pgo
 scripts/pgo.sh status               # 看进度 + 各目录占用
 scripts/pgo.sh prune                # 删中间构建目录，腾磁盘
-scripts/pgo.sh all --rounds 2 --dry-run   # 只打印命令，先对一遍参数
+scripts/pgo.sh all --dry-run        # 只打印命令，先对一遍参数
 ```
 
 每个阶段落一个 `$WORK/stamp/*.done`，所以 4 小时的任务可以随时中断、第二天接着跑。
@@ -55,29 +61,29 @@ scripts/pgo.sh all --rounds 2 --dry-run   # 只打印命令，先对一遍参数
 
 | 阶段 | 大致耗时 | 备注 |
 | --- | --- | --- |
-| 插桩编译 clang（每轮） | 40–80 min | 插桩后 codegen 明显变慢，10 核上大约这个量级 |
-| 跑训练（每轮·仅合成语料） | 10–20 min | `training/corpus.sh` |
-| 跑训练（每轮·加 LLVM 自举） | +60–90 min | `--with-llvm-bootstrap` |
-| 跑训练（每轮·加 CDDA 三档） | +90–160 min | `CDDA_MODES=curses,tiles,android` |
+| 插桩编译 clang（只一次） | 40–80 min | 插桩后 codegen 明显变慢，10 核上大约这个量级 |
+| 跑训练（仅合成语料） | 10–20 min | `training/corpus.sh` |
+| 跑训练（加 LLVM 自举） | +60–90 min | `--with-llvm-bootstrap` |
+| 跑训练（加 CDDA 三档） | +90–160 min | `CDDA_MODES=curses,tiles,android` |
 | merge | 秒级到几分钟 | 取决于 profraw 总量 |
 | 最终交叉构建 | 35–90 min | 带 profile 的优化比普通 Release 慢 |
-| **合计（2 轮）** | **3.5–5 h（仅合成）/ 6–10 h（全语料）** | 全自动，可挂着睡觉 |
+| **合计** | **2–3 h（仅合成）/ 4–6 h（全语料）** | 全自动，可挂着睡觉 |
 
-一轮 6 小时听着吓人，但它是「挂机时长」而不是「占用时长」—— 睡前起，醒来收。
+一轮几小时听着吓人，但它是「挂机时长」而不是「占用时长」—— 睡前起，醒来收。
 
 ### 磁盘预算（这个更容易踩）
 
 | 内容 | 占用 |
 | --- | --- |
 | `llvm-project` 源码（浅克隆） | 1.5–2 GB |
-| 插桩构建目录（每轮一个） | 10–20 GB |
-| LLVM 自举训练目录（每轮一个） | 15–20 GB |
-| CDDA 源码树 + obj（每轮三档） | 10–13 GB |
+| 插桩构建目录（只一个） | 10–20 GB |
+| LLVM 自举训练目录 | 15–20 GB |
+| CDDA 源码树 + obj（三档） | 10–13 GB |
 | profraw / profdata | 1–3 GB |
 | 交叉构建目录 | 15–25 GB |
 | 最终安装目录（TOOLCHAIN_ONLY） | 3–5 GB |
-| **峰值（2 轮，仅合成语料）** | **30–45 GB** |
-| **峰值（2 轮，全语料）** | **80–100 GB** |
+| **峰值（仅合成语料）** | **30–45 GB** |
+| **峰值（全语料）** | **80–100 GB** |
 
 空间不够时用 `scripts/pgo.sh prune` 删掉已完成的中间构建目录（profile、stamp、
 最终产物都保留）。`status` 会列出每个目录的占用，先看清再决定删哪个：
@@ -110,12 +116,12 @@ scripts/pgo.sh prune
 
 ### 跑完之后补语料
 
-`scripts/pgo.sh append` 复用最近一轮的插桩 clang 再跑一遍训练，profile 按模块
-签名在线累加，然后 `build` 重出包。省掉插桩 clang 重编那一小时。
+`scripts/pgo.sh append` 复用现有的插桩 clang 再跑一遍训练，profile 按模块签名
+在线累加，然后 `build` 重出包。省掉插桩 clang 重编那一小时。
 
-不能跨轮混 profile —— PGO 优化改 CFG，插桩点哈希会变，第 1 轮的 profraw 喂给
-第 2 轮的插桩二进制是无效数据。所以 append 只能用现有 `train-build-r<N>`，
-`prune` 之后就老实重跑 `round`。
+插桩点哈希是在编译插桩产物时定下来的，插桩 clang 一旦重编（换源码、换选项、
+换 CMake 配置）哈希就变，旧 profraw 混进去是垃圾数据。所以 append 只能用同一份
+`train-build-r1`，`prune` 之后就老实重跑 `round`。
 
 采样时注意 `-fprofile-update=atomic` 之类的问题：clang 自身是多线程的，单线程计数器
 会丢数据。LLVM 的 `LLVM_BUILD_INSTRUMENTED=IR` 已经按官方发布流程配好，一般不用改。

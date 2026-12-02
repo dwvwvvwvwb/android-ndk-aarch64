@@ -1,5 +1,23 @@
 # 变更记录
 
+## 2026-12-02（去掉「用上一轮 profile 重新插桩」——clang 根本不允许）
+
+- **`round --rounds 2` 在第 2 轮必定失败**：
+  `clang++: error: invalid argument '-fprofile-instr-use=' not allowed with
+  '-fprofile-generate='`。原设计是「每一轮用上一轮的 profdata 重新插桩」，但
+  `LLVM_PROFDATA_FILE` 会加 `-fprofile-instr-use`（前端 PGO），
+  `LLVM_BUILD_INSTRUMENTED=IR` 会加 `-fprofile-generate`（IR 插桩），clang 禁止
+  二者出现在同一次编译里。这是设计错误，不是配置问题；LLVM 官方发布版从来只做
+  两阶段。
+- 现在插桩 clang **只编一次**，`--rounds N` 的含义改为「把语料跑 N 遍让计数
+  累加」。同一份语料跑两遍对 PGO 没有额外收益，默认 1 就够；真要扩覆盖用
+  `append`。
+- 顺带把「Running out of static counters」的警告压下去：插桩构建加
+  `-mllvm -vp-counters-per-site=6`（可用 `VP_COUNTERS=N` 调，`VP_COUNTERS=` 关闭）。
+  这条只是精度损失，不致命。
+- 文档同步：`docs/pgo-bolt.md` 的流程图、时间预算按「插桩只一次」重算，
+  两轮合计从 3.5–5 h 降到 2–3 h（仅合成语料）。
+
 ## 2026-12-02（插桩构建缺 libclang_rt.profile.a）
 
 - **插桩构建在第一个可执行文件上链接失败**：`cannot find .../lib/clang/19/lib/

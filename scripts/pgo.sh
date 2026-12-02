@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# 迭代 PGO：把「插桩编译 → 跑训练 → 合并 profile → 带 profile 重编」做成可续跑的一串步骤。
+# PGO：把「插桩编译 → 跑训练 → 合并 profile → 带 profile 重编」做成可续跑的一串步骤。
 #
 # 全程在 x86_64 PC 上跑，不需要手机：
 #   训练阶段用 x86_64 的 clang（跑得快），最终阶段用宿主的 clang 交叉到 aarch64。
@@ -9,15 +9,17 @@
 #
 # 用法:
 #   scripts/pgo.sh status                    看进度（哪一步已完成）
-#   scripts/pgo.sh round --rounds 2          跑 2 轮采集（第 2 轮用第 1 轮的 profile 插桩）
-#   scripts/pgo.sh append                    追加新语料（复用现有插桩 clang，profile 累加）
+#   scripts/pgo.sh round                     插桩编译 + 跑训练 + merge（默认就够）
 #   scripts/pgo.sh build                     用现有 profile 编最终 aarch64 版
-#   scripts/pgo.sh all --rounds 2            连起来跑
+#   scripts/pgo.sh all                       连起来跑（round + build）
+#   scripts/pgo.sh append                    追加新语料（复用现有插桩 clang，profile 累加）
 #   scripts/pgo.sh prune                     删掉中间构建目录（磁盘紧张时用）
 #   scripts/pgo.sh round --with-llvm-bootstrap   顺带用插桩 clang 编一遍 LLVM 自身
 #
-# 加语料不用从头：append 用上一轮的插桩 clang 再跑一遍，profile 按模块签名在线
-# 合并进原文件，然后 build 重出包。前提是 train-build-r<N> 没被 prune 掉。
+# 插桩 clang 只编一次：clang 不允许同一次编译既 -fprofile-generate（IR 插桩）又
+# -fprofile-instr-use（应用 profile），所以不存在「用上一轮 profile 重新插桩」的
+# 迭代。--rounds N 只是把语料跑 N 遍让计数累加；同一份语料跑两遍没有额外收益，
+# 默认 1。真要加语料用 append，它会复用同一份插桩 clang 把新语料跑一遍。
 #
 # 训练语料（按需叠加，默认只跑 synthetic corpus）:
 #   CDDA_SRC=~/Cataclysm-DDA CDDA_MODES=curses,tiles scripts/pgo.sh round
@@ -166,12 +168,32 @@ preflight_final() {
 
 # ---------------------------------------------------------------- 各阶段
 
-train_build() {  # $1=轮次 $2=可选的上一轮 profdata
-  local r=$1 prev=${2:-} b=$WORK/train-build-r$1 extra=()
-  [ -n "$prev" ] && extra+=("-DLLVM_PROFDATA_FILE=$prev")
+# 插桩 clang 只编一次。
+#
+# 为什么不「用上一轮的 profile 重新插桩」：clang 硬性禁止在同一次编译里既
+# -fprofile-generate（IR 插桩）又 -fprofile-instr-use（应用 profile），会直接
+# 报 "invalid argument '-fprofile-instr-use=' not allowed with
+# '-fprofile-generate='"。LLVM 官方也只做两阶段：stage1 插桩采集，stage2 应用，
+# 全程只有一份插桩产物。所以 --rounds N 的含义是「把语料跑 N 遍让 profile 累加」，
+# 不是重新插桩。
+train_build() {  # $1=轮次
+  local r=$1 b=$WORK/train-build-r1
+  if [ "$r" -gt 1 ]; then
+    [ "$DRY" = 1 ] || [ -x "$b/bin/clang" ] \
+      || die "第 1 轮的插桩构建不在了（$b），没法复用"
+    echo "  第 $r 轮复用第 1 轮的插桩 clang（插桩与应用 profile 不能同时开）"
+    return
+  fi
   say "第 $r 轮：插桩编译 x86_64 clang（$b）"
-  if stamped "train-build-r$r"; then echo "  已完成，跳过"; return; fi
+  if stamped "train-build-r1"; then echo "  已完成，跳过"; return; fi
   [ "$DRY" = 1 ] || rm -rf "$b"
+  # value profile 计数器默认每站点 2 个，大函数里容易耗尽（那些
+  # "Running out of static counters" 警告）。只影响间接调用预测的精度，不致命。
+  local vp=()
+  if [ -n "${VP_COUNTERS-6}" ]; then
+    vp+=("-DCMAKE_C_FLAGS=-mllvm -vp-counters-per-site=${VP_COUNTERS-6}")
+    vp+=("-DCMAKE_CXX_FLAGS=-mllvm -vp-counters-per-site=${VP_COUNTERS-6}")
+  fi
   run cmake -G Ninja -S "$LLVM_SRC/llvm" -B "$b" \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_C_COMPILER="$HOST_CC" -DCMAKE_CXX_COMPILER="$HOST_CXX" \
@@ -182,9 +204,9 @@ train_build() {  # $1=轮次 $2=可选的上一轮 profdata
     -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_EXAMPLES=OFF \
     -DLLVM_INCLUDE_BENCHMARKS=OFF -DLLVM_INCLUDE_DOCS=OFF \
     -DLLVM_BUILD_TESTS=OFF -DCLANG_INCLUDE_TESTS=OFF \
-    ${extra[@]+"${extra[@]}"}
+    ${vp[@]+"${vp[@]}"}
   run cmake --build "$b" -j "$JOBS"
-  mark "train-build-r$r"
+  mark "train-build-r1"
 }
 
 # 实际跑训练的那一段，train_run（清空重跑）和 append（增量累加）共用。
@@ -219,9 +241,12 @@ run_workloads() {
   fi
 }
 
-train_run() {  # $1=轮次
-  local r=$1 b=$WORK/train-build-r$1
-  say "第 $r 轮：跑训练（$TRAIN${CDDA_SRC:+ + CDDA:$CDDA_MODES}${LLVM_BOOTSTRAP:++ LLVM 自举}）"
+train_run() {  # $1=轮次（第 2 轮起复用同一份插桩 clang，只多跑一遍语料）
+  local r=$1 b=$WORK/train-build-r1
+  local what="$TRAIN"
+  [ -n "$CDDA_SRC" ] && what="$what + CDDA:$CDDA_MODES"
+  [ "$LLVM_BOOTSTRAP" = 1 ] && what="$what + LLVM自举"
+  say "第 $r 轮：跑训练（$what）"
   if stamped "train-run-r$1"; then echo "  已完成，跳过"; return; fi
   if [ "$DRY" = 1 ]; then
     echo "  \$ LLVM_PROFILE_FILE=$b/profiles/%m.profraw PATH=$b/bin:\$PATH bash $TRAIN"
@@ -230,7 +255,9 @@ train_run() {  # $1=轮次
     echo "  （训练产物写到 $b/profiles/）"
     mark "train-run-r$1"; return
   fi
-  rm -rf "$b/profiles"; mkdir -p "$b/profiles"
+  # 只有第 1 轮清空；后续轮次往同一目录里累加，%m 会自动合并
+  if [ "$r" -eq 1 ]; then rm -rf "$b/profiles"; fi
+  mkdir -p "$b/profiles"
   run_workloads "$b" "$r"
   mark "train-run-r$1"
 }
@@ -256,7 +283,7 @@ append_train() {
 }
 
 merge_profiles() {  # $1=轮次 $2=force（追加语料时重算）
-  local r=$1 b=$WORK/train-build-r$1 out force=${2:-0}
+  local r=$1 b=$WORK/train-build-r1 out force=${2:-0}
   out=$(profdata_of "$r")
   say "第 $r 轮：合并 profile -> $out"
   if [ "$force" = 0 ] && stamped "profdata-r$1"; then echo "  已完成，跳过"; return; fi
@@ -389,8 +416,8 @@ case $CMD in
       merge_profiles "$r"
     done
     echo
-    echo "第 $ROUNDS 轮完成。收敛判断：比较相邻两轮 profdata 的函数覆盖率，"
-    echo "或者直接看下一轮构建耗时是否还有明显变化；一般 1~2 轮收益就吃完了。"
+    echo "第 $ROUNDS 轮完成。提醒：同一份语料重复跑不会提升覆盖率，"
+    echo "想扩大覆盖用 scripts/pgo.sh append 加新语料。"
     ;;
   append)
     require_src

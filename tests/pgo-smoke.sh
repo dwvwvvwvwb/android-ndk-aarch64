@@ -133,10 +133,15 @@ check "插桩构建带了 LLVM_BUILD_INSTRUMENTED=IR" "grep -q 'LLVM_BUILD_INSTR
 check "第 1 轮没用 LLVM_PROFDATA_FILE"          "[ \"\$(head -n \"$N1\" \"$FAKE_LOG\" | grep -c LLVM_PROFDATA_FILE)\" = 0 ]"
 check "训练确实调用了插桩 clang（有 profraw）"   "ls \"$WORK\"/train-build-r1/profiles/*.profraw >/dev/null 2>&1"
 
-say "第 2 轮：用上一轮 profile 重新插桩"
+say "第 2 轮：复用插桩 clang 再跑一遍语料"
 ( cd "$ROOT" && scripts/pgo.sh round --rounds 2 > "$T/r2.log" 2>&1 ) || { bad "第二轮失败"; tail -20 "$T/r2.log"; }
 check "第 1 轮配置只跑了一次"                    "[ \"\$(grep -c 'cmake -G Ninja.*train-build-r1' \"$FAKE_LOG\")\" = 1 ]"
-check "第 2 轮构建吃了 round-1.profdata"         "grep -q 'LLVM_PROFDATA_FILE=.*round-1.profdata' \"$FAKE_LOG\""
+# 关键回归：clang 禁止 -fprofile-generate 与 -fprofile-instr-use 同时出现，
+# 所以插桩阶段任何一轮都不能带 LLVM_PROFDATA_FILE。
+check "第 2 轮没有再插桩（没有第二次 LLVM_BUILD_INSTRUMENTED）" \
+  "[ \"\$(grep -c 'LLVM_BUILD_INSTRUMENTED=IR' \"$FAKE_LOG\")\" = 1 ]"
+check "第 2 轮没带 LLVM_PROFDATA_FILE"           "[ \"\$(grep -c 'LLVM_PROFDATA_FILE' \"$FAKE_LOG\")\" = 0 ]"
+check "第 2 轮确实重跑了训练"                    "grep -q '第 2 轮：跑训练' \"$T/r2.log\""
 check "round-2.profdata 非空"                    "[ -s \"$WORK/profdata/round-2.profdata\" ]"
 
 say "最终构建"

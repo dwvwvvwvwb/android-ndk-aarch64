@@ -206,8 +206,8 @@ PGO 有一份同类的：`bash tests/pgo-smoke.sh`（假 cmake/clang，验证阶
 export LLVM_SRC=~/src/llvm-project
 export SYSROOT=$HOME/toolchains/aarch64-linux-musl-cross/aarch64-linux-musl
 export GCC_TOOLCHAIN=$HOME/toolchains/aarch64-linux-musl-cross
-scripts/pgo.sh all --rounds 2 --dry-run   # 先看命令
-scripts/pgo.sh all --rounds 2             # 每步落 stamp，中断可续跑
+scripts/pgo.sh all --dry-run              # 先看命令
+scripts/pgo.sh all                        # 每步落 stamp，中断可续跑
 scripts/pgo.sh status                     # 看进度；顺带列出各目录占用
 scripts/pgo.sh prune                      # 磁盘紧张时删中间构建目录
 ```
@@ -218,7 +218,7 @@ scripts/pgo.sh prune                      # 磁盘紧张时删中间构建目录
 export CDDA_SRC=~/Cataclysm-DDA                    # 一千多个真实 TU
 export CDDA_MODES=curses                           # 有 SDL3 ≥3.4 就 curses,tiles
 export ANDROID_NDK_HOME=~/Android/Sdk/ndk/28.1.13356709
-scripts/pgo.sh round --rounds 2 --with-llvm-bootstrap   # 再加 LLVM 自举
+scripts/pgo.sh round --with-llvm-bootstrap   # 再加 LLVM 自举
 ```
 
 只编不跑：profile 记录的是 clang 进程，编出来的 `cataclysm` 跑起来记的是它
@@ -258,7 +258,7 @@ scripts/
   fetch-ndk.sh          下载并校验官方 NDK 骨架
   build-llvm-cross.sh   路线 A：x86_64 交叉编译 clang/lld（musl GCC）
   build-llvm-native.sh  路线 B：aarch64 本机原生编译
-  pgo.sh                迭代 PGO（x86_64 采集 + clang 交叉出包，可续跑）
+  pgo.sh                PGO 编排（x86_64 采集 + clang 交叉出包，可续跑）
   makedk.sh             把编译结果装进官方骨架并打包
   verify.sh             成品自检（静态检查 + CMake/ndk-build 实编，支持 --quick）
 training/
