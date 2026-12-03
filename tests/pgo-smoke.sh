@@ -183,6 +183,11 @@ check "CXX 编译器带 --gcc-toolchain"              "grep -q 'CMAKE_CXX_FLAGS=
 # 会让整个函数的计数被丢弃（hash mismatch）。训练与最终必须都是 -O3 -DNDEBUG。
 check "训练与最终用同一套优化级别（-O3 -DNDEBUG 各一次）" \
   "[ \"\$(grep -c 'CMAKE_CXX_FLAGS_RELEASE=-O3 -DNDEBUG' \"$FAKE_LOG\")\" = 2 ]"
+# CMake 会对「指定了但项目没用」的变量打黄字；这两个在 19.x 的 toolchain-only
+# 配置里确实没人读，传了只会让人以为配置有问题。
+check "不再传 CLANG_BUILD_TESTS / LLVM_ENABLE_TERMINFO" \
+  "! grep -qE 'CLANG_BUILD_TESTS|LLVM_ENABLE_TERMINFO' \"$FAKE_LOG\""
+check "默认不关 hash mismatch 警告"                "! grep -q 'Wno-backend-plugin' \"$T/final.log\""
 
 say "续跑与 dry-run"
 before=$(wc -l < "$FAKE_LOG")
@@ -196,6 +201,8 @@ check "--dry-run 不落 stamp"                     "[ ! -d \"$T/pgo-dry/stamp\" 
 check "VP_COUNTERS= 关闭 vp-counters"            "! grep -q 'vp-counters-per-site' \"$T/dry0.log\""
 ( cd "$ROOT" && WORK=$T/pgo-dry3 VP_COUNTERS=12 scripts/pgo.sh round --dry-run > "$T/dry12.log" 2>&1 ) || true
 check "VP_COUNTERS=N 覆盖默认 8"                 "grep -q 'vp-counters-per-site=12' \"$T/dry12.log\""
+( cd "$ROOT" && WORK=$T/pgo-quiet PGO_WARN_MISMATCH=0 scripts/pgo.sh build --rounds 2 --dry-run > "$T/dryq.log" 2>&1 ) || true
+check "PGO_WARN_MISMATCH=0 传 -Wno-backend-plugin" "grep -q 'Wno-backend-plugin' \"$T/dryq.log\""
 
 say "status"
 ( cd "$ROOT" && scripts/pgo.sh status > "$T/status.log" 2>&1 ) || true

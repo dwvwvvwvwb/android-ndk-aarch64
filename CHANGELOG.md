@@ -1,5 +1,17 @@
 # 变更记录
 
+## 2026-12-03（清掉 CMake 黄字，给 mismatch 警告一个开关）
+
+- `final_build` 不再传 `CLANG_BUILD_TESTS`、`LLVM_ENABLE_TERMINFO`：19.x 的
+  toolchain-only 配置里没有任何地方读它们，CMake 会打
+  `Manually-specified variables were not used by the project` 黄字。配置本身
+  没问题，删掉纯为少一句误导。
+- 优化级别统一后，剩下的 hash mismatch 多是跨架构导致的
+  `up to 0 count discarded`（训练时根本没执行过的函数），属于噪音。
+  新增 `PGO_WARN_MISMATCH=0` 会加 `-Wno-backend-plugin`；默认仍然显示，
+  因为「丢了多少计数」是判断 PGO 是否真的生效的重要信号。
+- `tests/pgo-smoke.sh` 加 3 项，共 44 项。
+
 ## 2026-12-03（训练与最终构建的优化级别不一致，导致 hash mismatch）
 
 - 应用 profile 时大量

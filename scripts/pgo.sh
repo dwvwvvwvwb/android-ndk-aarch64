@@ -43,6 +43,8 @@
 #   ANDROID_NDK_HOME=<NDK>         默认找 <仓库>/ndk-r28b，再找 ~/Android/Sdk/ndk
 #   HOST_CC=clang HOST_CXX=clang++ 训练阶段编译器，必须是 clang
 #   VP_COUNTERS=8                  value profile 每站点计数器数（6~8，置空关闭）
+#   OPT_FLAGS="-O3 -DNDEBUG"       训练与最终构建共用的优化级别（必须一致）
+#   PGO_WARN_MISMATCH=0            关掉 hash mismatch 警告（默认不关）
 #   TARGETS=AArch64;ARM            最终产物编哪些后端（shell 里要加引号）
 #   TRAIN_TARGETS=<同上>           训练用插桩 clang 的后端集；默认 TARGETS + 本机后端
 #   BOOTSTRAP_TARGETS=<同上>       自举编哪些后端；默认同 TRAIN_TARGETS（须与最终产物一致）
@@ -464,10 +466,20 @@ final_build() {
   # --gcc-toolchain 必须同时给 C 和 CXX：CMake 的 CMakeTestCCompiler 用 C 编译器
   # 做第一次链接探测，只给 CXX 的话探测必挂（crtbeginT.o / -lgcc 找不到），
   # 于是 project() 直接失败，连配置都完不成。
+  #
+  # 跨架构（x86_64 训练 → aarch64 构建）时，-O3 的循环向量化/展开看 TTI，两边
+  # 能力不同，仍会有少量函数 CFG 不同、被报 hash mismatch。这些警告多数是
+  # 「up to 0 count discarded」（训练时根本没执行过），属于噪音，不影响正确性。
+  # PGO_WARN_MISMATCH=0 可以关掉，但不建议默认关。
+  local extra=""
+  [ -n "${GCC_TOOLCHAIN:-}" ] && extra="--gcc-toolchain=$GCC_TOOLCHAIN"
+  if [ "${PGO_WARN_MISMATCH-1}" = 0 ]; then
+    extra="${extra:+$extra }-Wno-backend-plugin"
+  fi
   local tc=()
-  if [ -n "${GCC_TOOLCHAIN:-}" ]; then
-    tc+=("-DCMAKE_C_FLAGS=--gcc-toolchain=$GCC_TOOLCHAIN")
-    tc+=("-DCMAKE_CXX_FLAGS=--gcc-toolchain=$GCC_TOOLCHAIN")
+  if [ -n "$extra" ]; then
+    tc+=("-DCMAKE_C_FLAGS=$extra")
+    tc+=("-DCMAKE_CXX_FLAGS=$extra")
   fi
   run cmake -G Ninja -S "$LLVM_SRC/llvm" -B "$fbuild" \
     -DCMAKE_BUILD_TYPE=Release \
@@ -488,11 +500,11 @@ final_build() {
     -DLLVM_TARGETS_TO_BUILD="$TARGETS" \
     -DBUILD_SHARED_LIBS=OFF -DLLVM_ENABLE_LTO=OFF -DLLVM_ENABLE_PIC=OFF \
     -DLLVM_ENABLE_ZLIB=OFF -DLLVM_ENABLE_ZSTD=OFF -DLLVM_ENABLE_LIBXML2=OFF \
-    -DLLVM_ENABLE_LIBEDIT=OFF -DLLVM_ENABLE_TERMINFO=OFF -DLLVM_ENABLE_CURL=OFF \
+    -DLLVM_ENABLE_LIBEDIT=OFF -DLLVM_ENABLE_CURL=OFF \
     -DLLVM_ENABLE_FFI=OFF -DLLVM_ENABLE_LIBPFM=OFF -DLLVM_ENABLE_MODULES=OFF \
     -DLLVM_ENABLE_ASSERTIONS=OFF -DLLVM_INCLUDE_TESTS=OFF \
     -DLLVM_INCLUDE_EXAMPLES=OFF -DLLVM_INCLUDE_BENCHMARKS=OFF -DLLVM_INCLUDE_DOCS=OFF \
-    -DLLVM_BUILD_TESTS=OFF -DCLANG_INCLUDE_TESTS=OFF -DCLANG_BUILD_TESTS=OFF \
+    -DLLVM_BUILD_TESTS=OFF -DCLANG_INCLUDE_TESTS=OFF \
     -DCLANG_ENABLE_ARCMT=OFF \
     -DCLANG_VENDOR="${CLANG_VENDOR:-Android NDK r28b aarch64 repack}" \
     -DLLVM_VERSION_SUFFIX="" \
@@ -516,6 +528,8 @@ config() {
   printf '              %s\n' "$(src_of TARGETS)"
   printf '训练后端      %s\n' "$(train_targets)"
   printf 'VP 计数器     %s（置空则关闭）\n' "${VP_COUNTERS-8}"
+  printf '优化级别      %s（训练与最终共用）\n' "$OPT_FLAGS"
+  printf 'mismatch 警告 %s\n' "$([ "${PGO_WARN_MISMATCH-1}" = 0 ] && echo 关 || echo 开)"
   echo
   printf '交叉目标      %s\n' "$TARGET_TRIPLE"
   printf 'musl 根       %s\n' "${MUSL_ROOT:-（没找到）}"
