@@ -304,11 +304,19 @@ if [ "$MYUID" != 0 ]; then
   # 环境，丢了 PREFIX 脚本会把自己当成 Debian，走错分支。
   # LD_LIBRARY_PATH 是给 pip 版 chroot-distro 准备的：它是个 python 脚本，
   # root 下去跑 Termux 的 python，偶尔会因为找不到 Termux 的 libc++/libssl 挂。
+  # TERMUX__* 也必须带：pip 版靠它们判断「我在 Termux 里」，丢了就认为自己在
+  # 普通 Linux 上，转去 $HOME/.local/share 找容器 —— 明明装好了也报「没装」。
   SELF=$(cd "$(dirname "$0")" >/dev/null 2>&1 && pwd)/$(basename "$0")
   BASH_BIN=$(command -v bash 2>/dev/null || true)
   [ -n "$BASH_BIN" ] || BASH_BIN=$PREFIX/bin/bash
   ROOT_PATH="$PREFIX/bin:/system/bin:/system/xbin:/sbin:/usr/bin:/bin"
-  exec su -c "PREFIX=$(printf %q "$PREFIX") PATH=$(printf %q "$ROOT_PATH") LD_LIBRARY_PATH=$(printf %q "$PREFIX/lib") $(printf %q "$BASH_BIN") $(printf %q "$SELF") $(printf '%q ' "${ORIG_ARGS[@]}")"
+  ROOT_ENV=("PREFIX=$(printf %q "$PREFIX")" "PATH=$(printf %q "$ROOT_PATH")" \
+            "LD_LIBRARY_PATH=$(printf %q "$PREFIX/lib")")
+  for _v in TERMUX__PREFIX TERMUX__HOME TERMUX__ROOTFS TERMUX_VERSION \
+            TERMUX_APP__PACKAGE_NAME TERMUX_APP__APP_VERSION_NAME HOME; do
+    [ -n "${!_v:-}" ] && ROOT_ENV+=("$_v=$(printf %q "${!_v}")")
+  done
+  exec su -c "${ROOT_ENV[*]} $(printf %q "$BASH_BIN") $(printf %q "$SELF") $(printf '%q ' "${ORIG_ARGS[@]}")"
 fi
 ok "root"
 
@@ -348,27 +356,60 @@ cd_run() {
   fi
 }
 
-# 判「装没装」不能只看 list 的文本：Magisk 模块版输出
-#   debian   [installed]   Debian 12
-# pip 版只列已安装的，还有的 fork 干脆没实现 list。所以先看 rootfs 目录
-# （几个实现都落在 /data/local/chroot-distro/<名字>），list 只作补充。
+# 判「装没装」不能只看 list 的文本，各家实现的落点也不一样：
+#   Magisk 模块版          /data/local/chroot-distro/<名字>
+#   pip 版（Termux 上）    $PREFIX/var/lib/chroot-distro/containers/<名字>/rootfs
+#   pip 版（环境判错时）   ~/.local/share/chroot-distro/containers/<名字>/rootfs
+# 最后一种真会发生：pip 版靠 TERMUX__PREFIX / TERMUX_VERSION 这些变量判断
+# 「我是不是在 Termux 里」，su 会清环境，判错就跑去 root 的 ~/.local/share
+# 找容器，于是明明装好了却说没有。所以路径全查一遍，list 只作补充。
+cd_dirs() {
+  local bare=${CD_NAME%%:*} n
+  for n in "$CD_NAME" "$bare"; do
+    printf '%s\n' \
+      "/data/local/chroot-distro/$n" \
+      "${PREFIX:-}/var/lib/chroot-distro/containers/$n/rootfs" \
+      "${HOME:-/root}/.local/share/chroot-distro/containers/$n/rootfs" \
+      "/root/.local/share/chroot-distro/containers/$n/rootfs" \
+      "/data/data/com.termux/files/usr/var/lib/chroot-distro/containers/$n/rootfs"
+  done
+}
+
 cd_installed() {
-  local bare=${CD_NAME%%:*} out
-  [ -d "/data/local/chroot-distro/$CD_NAME" ] && return 0
-  [ -d "/data/local/chroot-distro/$bare" ] && return 0
+  local bare=${CD_NAME%%:*} d out
+  while IFS= read -r d; do
+    [ -n "$d" ] && [ -d "$d" ] && return 0
+  done <<< "$(cd_dirs)"
   out=$(cd_run list 2>/dev/null || true)
   printf '%s\n' "$out" | grep -qw -- "$CD_NAME" && return 0
   printf '%s\n' "$out" | grep -qw -- "$bare" && return 0
   return 1
 }
 
+# 找不到时把「查了哪儿、list 说了什么」原样打出来，省得用户猜
+cd_why_missing() {
+  local d
+  echo "  找过的位置（都没有）："
+  while IFS= read -r d; do printf '    %s\n' "$d"; done <<< "$(cd_dirs)"
+  echo "  chroot-distro list 的输出："
+  cd_run list 2>&1 | head -20 | sed 's/^/    /' || true
+  echo "  如果上面列着容器但名字不同：CD_NAME=<那个名字> $PROG --enter"
+}
+
 if [ "$BACKEND" = chroot-distro ] || [ "$BACKEND" = chroot-raw ]; then
   case $MODE in
     enter)
-      cd_installed || die "还没有 $CD_NAME：先 --install"
+      if ! cd_installed; then
+        echo "[$PROG] 找不到 $CD_NAME" >&2
+        cd_why_missing
+        die "还没装容器就先 --install；装过但名字不同就 CD_NAME=<那个> 再来"
+      fi
       echo "进入 $CD_NAME（退出用 exit）"
-      cd_run login "$CD_NAME" ||
-        die "进不去 $CD_NAME。用 chroot-distro list 看实际名字，CD_NAME=... 指定"
+      cd_run login "$CD_NAME" || {
+        echo "[$PROG] login 失败，诊断：" >&2
+        cd_why_missing
+        die "进不去 $CD_NAME"
+      }
       ;;
     install)
       if cd_installed; then

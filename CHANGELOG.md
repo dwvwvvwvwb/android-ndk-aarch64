@@ -1,5 +1,30 @@
 # 变更记录
 
+## 2026-12-04（装好了却说「还没有 debian」）
+
+pip 版 3.3.0 的容器落在 `$PREFIX/var/lib/chroot-distro/containers/<名字>/rootfs`，
+不是 Magisk 模块版的 `/data/local/chroot-distro/<名字>`。`cd_installed` 只查了后者，
+`list` 又因为环境没带全而输出空，于是「[*] Finished installation」之后
+`--enter` 仍说「还没有 debian：先 --install」。
+
+两层原因：
+
+1. 路径：pip 版根本不落 `/data/local`。
+2. 更隐蔽的一层：pip 版靠 `TERMUX__PREFIX` / `TERMUX_VERSION` 判断「我在 Termux
+   里」，su 会清环境，判错就转去 `$HOME/.local/share/chroot-distro` 找容器 ——
+   这时连 `list` 都是空表。
+
+改动：
+
+- `cd_dirs()` 列出各家实现的落点（`/data/local`、`$PREFIX/var/lib`、
+  `$HOME/.local/share`、`/root/.local/share`），`cd_installed` 挨个查
+- su 重启时透传 `TERMUX__PREFIX` / `TERMUX__HOME` / `TERMUX__ROOTFS` /
+  `TERMUX_VERSION` / `TERMUX_APP__*` / `HOME`
+- 找不到时不再只说「先 --install」，而是打印查过的路径 + `chroot-distro list`
+  原样输出 + `CD_NAME=<名字>` 的提示
+- `termux-chroot-smoke` 24 → 30 项
+
+
 ## 2026-12-04（容器后端自动装：顺序才是关键）
 
 「原来不是自动的吗」——不是，之前只报错 + 给装法。这轮补上，但有个硬约束：

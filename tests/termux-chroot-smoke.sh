@@ -93,6 +93,29 @@ printf '#!/bin/sh\necho fake\n' > "$T/tcbin/termux-chroot" && chmod +x "$T/tcbin
   && bad "只有 termux-chroot 时检查模式却返回 0"
 check "点明 termux-chroot 不是容器后端" "grep -q '假 chroot' \"$T/tc.log\""
 
+say "假 Termux + pip 版容器布局（\$PREFIX/var/lib/chroot-distro）"
+mkdir -p "$T/prefix3/bin" "$T/prefix3/var/lib/chroot-distro/containers/debian/rootfs"
+cat > "$T/prefix3/bin/chroot-distro" <<'EOF'
+#!/bin/sh
+case $1 in
+  list) echo "debian  1.2G  debian:12  ready" ;;
+  login) echo "LOGIN $2" ;;
+esac
+EOF
+chmod +x "$T/prefix3/bin/chroot-distro"
+( PATH="$T/fb:/usr/bin:/bin" PREFIX="$T/prefix3" "$S" --enter > "$T/pip.log" 2>&1 ) || true
+check "认 pip 版的 containers/<名>/rootfs" "grep -q '进入 debian' \"$T/pip.log\""
+check "能进容器（login 被调用）"           "grep -q 'LOGIN debian' \"$T/pip.log\""
+
+say "假 Termux + 容器路径对不上时的诊断"
+mkdir -p "$T/prefix4/bin"
+printf '#!/bin/sh\ncase $1 in list) echo "no containers";; esac\n' > "$T/prefix4/bin/chroot-distro"
+chmod +x "$T/prefix4/bin/chroot-distro"
+( PATH="$T/fb:/usr/bin:/bin" PREFIX="$T/prefix4" "$S" --enter > "$T/miss.log" 2>&1 ) && bad "找不到容器却成功了"
+check "列出查过的位置"                 "grep -q '找过的位置' \"$T/miss.log\""
+check "贴上 list 的原样输出"           "grep -q 'chroot-distro list 的输出' \"$T/miss.log\""
+check "提示 CD_NAME= 换名字"           "grep -q 'CD_NAME=<那个' \"$T/miss.log\""
+
 say "参数与帮助"
 ( "$S" --help >/dev/null 2>&1 ) || bad "--help 非零退出"
 ( "$S" --bogus > "$T/bogus.log" 2>&1 ) && bad "未知参数却通过了"
@@ -105,6 +128,7 @@ say "su 重启的构造（静态检查）"
 if grep -Fq 'command -v bash' "$S"; then ok "解释器取绝对路径"; else bad "解释器取绝对路径"; fi
 if grep -Fq 'SELF=$(cd' "$S"; then ok "脚本路径钉成绝对"; else bad "脚本路径钉成绝对"; fi
 if grep -Fq 'PREFIX=$(printf %q' "$S"; then ok "PREFIX 显式带过 su"; else bad "PREFIX 显式带过 su"; fi
+if grep -Fq 'TERMUX__PREFIX TERMUX__HOME' "$S"; then ok "TERMUX__* 也带过 su"; else bad "TERMUX__* 也带过 su"; fi
 
 echo
 echo "通过 $PASS 项，失败 $FAIL 项"
