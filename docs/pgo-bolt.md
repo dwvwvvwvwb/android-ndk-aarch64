@@ -45,8 +45,7 @@ x86_64 插桩 clang ──跑训练──▶ .profraw ──merge──▶ profd
 脚本：`scripts/pgo.sh`
 
 ```sh
-export LLVM_SRC=~/src/llvm-project
-export SYSROOT=/opt/aarch64-linux-musl-cross/aarch64-linux-musl
+scripts/pgo.sh config               # 打印本次生效的参数（新终端先跑这个）
 scripts/pgo.sh round                # 插桩 + 采集（可中断，重跑会跳过已完成步骤）
 scripts/pgo.sh build --rounds 1     # 出 llvm-install-pgo
 scripts/pgo.sh status               # 看进度 + 各目录占用
@@ -54,8 +53,9 @@ scripts/pgo.sh prune                # 删中间构建目录，腾磁盘
 scripts/pgo.sh all --dry-run        # 只打印命令，先对一遍参数
 ```
 
-每个阶段落一个 `$WORK/stamp/*.done`，所以 4 小时的任务可以随时中断、第二天接着跑。
-第一次跑强烈建议先 `--dry-run` 把命令过一遍，尤其确认 `SYSROOT` / `GCC_TOOLCHAIN`。
+`LLVM_SRC`、`SYSROOT`、`GCC_TOOLCHAIN`、CDDA 源码、NDK 都有默认值和自动探测，
+新开终端不用 export。每个阶段落一个 `$WORK/stamp/*.done`，所以 4 小时的任务可以
+随时中断、第二天接着跑。第一次跑仍建议 `config` + `--dry-run` 把路径确认一遍。
 
 ### 时间预算（x86_64，`-j$(nproc)` 量级）
 

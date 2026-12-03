@@ -1,5 +1,25 @@
 # 变更记录
 
+## 2026-12-03（PGO 参数写成默认值，新终端不用再 export）
+
+- 每天重开终端都要重新 export 一大堆路径（`LLVM_SRC`、`SYSROOT`、
+  `GCC_TOOLCHAIN`、`CDDA_SRC`、`ANDROID_NDK_HOME`），忘一个就要重跑半小时才
+  报错。现在 `scripts/pgo.sh` 自己带默认值并自动探测：
+  `LLVM_SRC` 找仓库同级与 `~` 下的 `llvm-project`；`SYSROOT` / `GCC_TOOLCHAIN`
+  从 `~/toolchains/aarch64-linux-musl-cross`（或 `/opt/...`）按 musl.cc 的
+  两种目录布局推；CDDA 找 `~/Cataclysm-DDA`；NDK 找 `<仓库>/ndk-r28b`
+  和 `~/Android/Sdk/ndk/*`。
+- 默认值按本机这套定：`TARGETS=AArch64;ARM`、`CDDA_MODES=curses,tiles,android`、
+  `LLVM_BOOTSTRAP=1`、`VP_COUNTERS=8`。探测只认「结构对得上」的目录，找不到
+  就留空交给 preflight 报错，不会拿猜的路径跑两小时。
+- `${VAR-default}` 而不是 `${VAR:-default}`：显式设成空字符串表示「明确不要」，
+  所以 `CDDA_SRC= scripts/pgo.sh round` 仍然只跑合成语料。
+- 新增 `scripts/pgo.sh config`，打印每个参数的生效值和来源（环境变量 /
+  默认探测），新终端先跑它确认路径。
+- 修 `preflight_final` 里调用了未定义的 `warn`（`GCC_TOOLCHAIN` 下没有
+  `lib/gcc` 时会以 127 退出，掩盖真正的报错）。
+- `tests/pgo-smoke.sh` 加 3 项 config 断言，共 40 项。
+
 ## 2026-12-03（最终交叉构建只给 CXX 传 --gcc-toolchain）
 
 - **`scripts/pgo.sh build` 在 CMake 第一步就失败**：

@@ -108,6 +108,9 @@ export WORK=$T/pgo
 export SYSROOT=$T/sysroot
 export HOST_CC=clang HOST_CXX=clang++
 export JOBS=2
+# 关掉默认开启的语料探测：测试只验编排逻辑，不能因为开发机上有
+# ~/Cataclysm-DDA 或 ~/toolchains 就多跑一段
+export LLVM_BOOTSTRAP=0 CDDA_SRC='' ANDROID_NDK_HOME=''
 
 say "前置检查"
 if HOST_CC=gcc HOST_CXX=gcc WORK=$T/pgo-bad scripts/pgo.sh round > "$T/bad1.log" 2>&1; then
@@ -121,6 +124,12 @@ if WORK=$T/pgo-bad2 SYSROOT='' scripts/pgo.sh build > "$T/bad2.log" 2>&1; then
 else
   grep -q 'SYSROOT' "$T/bad2.log" && ok "缺 SYSROOT 时拒绝跑最终阶段" || bad "报错信息里没有 SYSROOT"
 fi
+
+say "config"
+( cd "$ROOT" && scripts/pgo.sh config > "$T/config.log" 2>&1 ) || bad "config 失败"
+check "config 打印生效的 SYSROOT"      "grep -qF \"$T/sysroot\" \"$T/config.log\""
+check "config 打印生效的 LLVM 源码"    "grep -qF \"$T/src\" \"$T/config.log\""
+check "config 标出 CDDA 被显式关掉"    "grep -q '只跑合成语料' \"$T/config.log\""
 
 say "第 1 轮"
 ( cd "$ROOT" && scripts/pgo.sh round > "$T/r1.log" 2>&1 ) || { bad "round 失败"; tail -20 "$T/r1.log"; }

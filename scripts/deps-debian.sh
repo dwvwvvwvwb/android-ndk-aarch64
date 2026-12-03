@@ -304,13 +304,15 @@ cat <<EOF
   scripts/build-llvm-cross.sh /path/to/llvm-project
 
 PGO（clang 交叉，带 profile）：
-  export SYSROOT=$SYSROOT_GUESS
-  export GCC_TOOLCHAIN=$MUSL_ROOT
-  scripts/pgo.sh all --rounds 2 --dry-run
+  scripts/pgo.sh config                    # 确认它认出的路径都对
+  scripts/pgo.sh all --dry-run
+  scripts/pgo.sh all
+
+  （SYSROOT / GCC_TOOLCHAIN 会自动取 $MUSL_ROOT，
+   LLVM_SRC 在仓库同级和 ~ 下找，CDDA 和 NDK 探测到才加，
+   都不用 export。缺 LLVM 源码时用 LLVM_SRC=<目录> 指一下。）
 
 PGO 加真实项目语料（CDDA）：
-  export CDDA_SRC=$HOME/Cataclysm-DDA
-  export CDDA_MODES=curses            # 有 SDL3 就 curses,tiles
-  export ANDROID_NDK_HOME=$HOME/Android/Sdk/ndk/28.1.13356709
-  scripts/pgo.sh status
+  CDDA_SRC=$HOME/Cataclysm-DDA 是默认值，放那儿就不用管
+  NDK 骨架：scripts/fetch-ndk.sh  （默认下到 <仓库>/ndk-r28b，也会被自动发现）
 EOF

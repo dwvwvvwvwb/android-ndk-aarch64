@@ -64,7 +64,8 @@ CDDA_SRC=~/Cataclysm-DDA CDDA_MODES=curses,tiles scripts/pgo.sh round
 ## LLVM 自举
 
 ```sh
-LLVM_SRC=~/llvm-project scripts/pgo.sh round --with-llvm-bootstrap
+scripts/pgo.sh round                       # 自举默认就开着
+LLVM_BOOTSTRAP=0 scripts/pgo.sh round      # 想省时间再关
 ```
 
 这是官方发布版的训法，覆盖最全（尤其后端和 MC 层），但也是最费时间的一档。
@@ -103,11 +104,13 @@ llvm-install-pgo/ 3–5 GB
 追加必须落在同一份 `train-build-r1` 上 —— `append` 就是干这个的。
 
 ```sh
-# 前提：pgo-work/train-build-r2 还在（没被 prune 删掉）
-export CDDA_SRC=~/Cataclysm-DDA CDDA_MODES=curses,tiles
+# 前提：pgo-work/train-build-r1 还在（没被 prune 删掉）
 scripts/pgo.sh append          # 用同一份插桩 clang 再跑一遍，profile 累加
 scripts/pgo.sh build
 ```
+
+`CDDA_SRC` / `CDDA_MODES` 默认已指向 `~/Cataclysm-DDA` 的三档；要临时换项目或
+只跑某一档，照旧在前面加 `CDDA_SRC=... CDDA_MODES=...`。
 
 成本只有「新增语料的编译时间 + merge + 最终构建」，省掉最贵的插桩 clang 重编
 （1–1.5 小时）。profile 之所以能累加：`%m` 按模块签名分文件，runtime 打开已存在

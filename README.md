@@ -203,24 +203,27 @@ PGO 有一份同类的：`bash tests/pgo-smoke.sh`（假 cmake/clang，验证阶
 按函数名 + CFG 哈希匹配，跨架构可用，所以整条链路都在 PC 上，手机只用来最后验收。
 
 ```sh
-export LLVM_SRC=~/src/llvm-project
-export SYSROOT=$HOME/toolchains/aarch64-linux-musl-cross/aarch64-linux-musl
-export GCC_TOOLCHAIN=$HOME/toolchains/aarch64-linux-musl-cross
-scripts/pgo.sh all --dry-run              # 先看命令
+scripts/pgo.sh config                     # 新开终端先看它认出来的路径
+scripts/pgo.sh all --dry-run              # 再对一遍命令
 scripts/pgo.sh all                        # 每步落 stamp，中断可续跑
 scripts/pgo.sh status                     # 看进度；顺带列出各目录占用
 scripts/pgo.sh prune                      # 磁盘紧张时删中间构建目录
 ```
 
-训练语料默认只有合成 C++（**设了 `SYSROOT` 会额外以 aarch64 目标再编一遍，覆盖
-后端 —— 这才是 NDK 真正干活的地方**），想更贴近真实负载就叠加（见 `training/README.md`）：
+路径不用 export：`LLVM_SRC` 会在仓库同级和 `~` 下找，`SYSROOT` /
+`GCC_TOOLCHAIN` 从 `~/toolchains/aarch64-linux-musl-cross` 或
+`/opt/aarch64-linux-musl-cross` 推，CDDA 和 NDK 也是探测到才加。默认参数就是
+「本机开箱即用」那套：`TARGETS=AArch64;ARM`、`CDDA_MODES=curses,tiles,android`、
+LLVM 自举打开、`VP_COUNTERS=8`。要改就设同名环境变量，显式设成空字符串表示
+「明确不要」（例如 `CDDA_SRC=` 只跑合成语料）。
+
+训练语料默认能跑多少跑多少：合成 C++（**`SYSROOT` 就绪时会额外以 aarch64 目标
+再编一遍，覆盖后端 —— 这才是 NDK 真正干活的地方**）、LLVM 自举（
+`LLVM_BOOTSTRAP=0` 可关）、`~/Cataclysm-DDA` 存在时的 CDDA 三档（缺 SDL3 或
+NDK 的档自动跳过，不失败）。想临时试小一点：
 
 ```sh
-export CDDA_SRC=~/Cataclysm-DDA                    # 一千多个真实 TU
-export CDDA_MODES=curses                           # 有 SDL3 ≥3.4 就 curses,tiles
-export ANDROID_NDK_HOME=~/Android/Sdk/ndk/28.1.13356709
-export TARGETS='AArch64;ARM'                       # 只影响最终产物，注意引号
-scripts/pgo.sh round --with-llvm-bootstrap   # 再加 LLVM 自举
+CDDA_SRC= CDDA_MODES=curses LLVM_BOOTSTRAP=0 scripts/pgo.sh round
 ```
 
 `TARGETS` 只决定最终包编哪些后端。训练用的插桩 clang 跑在本机，会自动补上

@@ -8,6 +8,7 @@
 #   profile 能直接喂给 aarch64 的构建。
 #
 # 用法:
+#   scripts/pgo.sh config                    打印本次实际生效的参数（含探测结果）
 #   scripts/pgo.sh status                    看进度（哪一步已完成）
 #   scripts/pgo.sh round                     插桩编译 + 跑训练 + merge（默认就够）
 #   scripts/pgo.sh build                     用现有 profile 编最终 aarch64 版
@@ -21,55 +22,122 @@
 # 迭代。--rounds N 只是把语料跑 N 遍让计数累加；同一份语料跑两遍没有额外收益，
 # 默认 1。真要加语料用 append，它会复用同一份插桩 clang 把新语料跑一遍。
 #
-# 训练语料（按需叠加，默认只跑 synthetic corpus）:
-#   CDDA_SRC=~/Cataclysm-DDA CDDA_MODES=curses,tiles scripts/pgo.sh round
+# 训练语料（默认全开，探测到才跑）:
+#   synthetic corpus   training/corpus.sh，48 次宿主编译 + 交叉那遍
+#   LLVM 自举          training/llvm-bootstrap.sh，用插桩 clang 编一遍 LLVM 自己
+#   CDDA               ~/Cataclysm-DDA 存在时自动加：
 #     curses  原生字符版（一千多个 TU，最有性价比）
 #     tiles   原生 SDL3 图形版（需要 SDL3 >= 3.4.0，缺就自动跳过）
-#     android NDK sysroot 交叉编 aarch64（允许只编过一部分 TU）
+#     android NDK sysroot 交叉编 aarch64（没有 NDK 就跳过，不失败）
 #
 # 通用选项: --dry-run 只打印命令不执行
 #
-# 环境变量:
-#   LLVM_SRC=<llvm-project 目录>   必填
+# 环境变量（全都有默认值，见「默认参数」段；列在这里是为了知道能改什么）:
+#   LLVM_SRC=<llvm-project 目录>   默认在仓库同级 / ~ 下自动找
 #   WORK=./pgo-work                工作目录（中间产物、profile、stamp 都在这里）
 #   JOBS=$(nproc)                  并行度
 #   TRAIN=training/corpus.sh       合成语料脚本
-#   LLVM_BOOTSTRAP=1               等同 --with-llvm-bootstrap
-#   CDDA_SRC=<CDDA 源码>           可选，给了就在每轮里加编 CDDA
-#   CDDA_MODES=curses,tiles,android  默认 curses
-#   ANDROID_NDK_HOME=<NDK>         android 档要用
+#   LLVM_BOOTSTRAP=1               默认 1（置 0 关掉自举语料）
+#   CDDA_SRC=<CDDA 源码>           默认 ~/Cataclysm-DDA（不存在则不跑）
+#   CDDA_MODES=curses,tiles,android  默认三档，缺依赖的自动跳过
+#   ANDROID_NDK_HOME=<NDK>         默认找 <仓库>/ndk-r28b，再找 ~/Android/Sdk/ndk
 #   HOST_CC=clang HOST_CXX=clang++ 训练阶段编译器，必须是 clang
 #   VP_COUNTERS=8                  value profile 每站点计数器数（6~8，置空关闭）
 #   TARGETS=AArch64;ARM            最终产物编哪些后端（shell 里要加引号）
 #   TRAIN_TARGETS=<同上>           训练用插桩 clang 的后端集；默认 TARGETS + 本机后端
 #   BOOTSTRAP_TARGETS=<同上>       自举编哪些后端；默认同 TRAIN_TARGETS（须与最终产物一致）
 #   TARGET_TRIPLE=aarch64-linux-musl
-#   SYSROOT=<musl-cross 的 aarch64-linux-musl 目录>   最终阶段交叉用
-#   GCC_TOOLCHAIN=<musl-cross 根目录>                 找 target 的 libstdc++.a 用
+#   SYSROOT=<musl-cross 的 aarch64-linux-musl 目录>   默认从 musl 工具链推
+#   GCC_TOOLCHAIN=<musl-cross 根目录>                 默认同 musl 工具链根
+#
+# 显式设成空字符串表示「明确不要」，例如 CDDA_SRC= 只跑合成语料、
+# SYSROOT= 不做最终交叉。scripts/pgo.sh config 会打印每个值的来源。
 #
 # 每个阶段完成会写 $WORK/stamp/<名字>.done，中断后重跑同一命令会跳过已完成部分。
 set -euo pipefail
 
 PROG=$(basename "$0")
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+
+# 记下哪些参数是用户显式传进来的，config 子命令好标来源
+_ENV_KEYS=" $(env | sed -n 's/^\(LLVM_SRC\|TARGETS\|TARGET_TRIPLE\|SYSROOT\|GCC_TOOLCHAIN\|MUSL_ROOT\|CDDA_SRC\|CDDA_MODES\|ANDROID_NDK_HOME\|LLVM_BOOTSTRAP\|VP_COUNTERS\)=.*/\1/p' | tr '\n' ' ') "
+src_of() { case "$_ENV_KEYS" in *" $1 "*) echo 环境变量 ;; *) echo 默认/探测 ;; esac; }
+
+# ---------------------------------------------------------------- 默认参数
+# 目标：新开一个终端、什么都不 export，scripts/pgo.sh round 就能跑起来。
+# 所有探测都只认「结构上对得上」的目录（有 llvm/CMakeLists.txt、有
+# aarch64-linux-musl-gcc、有 source.properties），找不到就留空，由后面的
+# preflight 给出明确报错，不会拿一个猜来的路径去跑两小时。
+
+# LLVM 源码：仓库同级、家目录下的常见位置
+detect_llvm_src() {
+  local c
+  for c in "$ROOT/llvm-project" "$HOME/llvm-project" "$HOME/src/llvm-project" \
+           "$HOME/llvm/llvm-project" "$HOME/git/llvm-project"; do
+    if [ -f "$c/llvm/CMakeLists.txt" ]; then echo "$c"; return 0; fi
+  done
+  return 1
+}
+
+# musl 交叉工具链根目录（里面有 bin/aarch64-linux-musl-gcc）
+detect_musl_root() {
+  local c
+  for c in "$HOME/toolchains/aarch64-linux-musl-cross" \
+           /opt/aarch64-linux-musl-cross \
+           "$ROOT/toolchains/aarch64-linux-musl-cross"; do
+    if [ -x "$c/bin/aarch64-linux-musl-gcc" ]; then echo "$c"; return 0; fi
+  done
+  return 1
+}
+
+# musl.cc 的布局随版本变过，有的带 sysroot/ 子目录，有的直接是 include/ + lib/
+detect_sysroot_from() {
+  local m=$1 c
+  for c in "$m/sysroot" "$m/aarch64-linux-musl/sysroot" \
+           "$m/aarch64-linux-musl" "$m"; do
+    if [ -d "$c/include" ] && [ -d "$c/lib" ]; then echo "$c"; return 0; fi
+  done
+  return 1
+}
+
+# 官方 NDK 骨架：fetch-ndk.sh 默认放在仓库下 ndk-r28b
+detect_ndk() {
+  local c
+  for c in "$ROOT/ndk-r28b" /opt/android-ndk-r28b \
+           "$HOME/Android/Sdk/ndk/28.1.13356709"; do
+    if [ -f "$c/source.properties" ]; then echo "$c"; return 0; fi
+  done
+  for c in "$HOME"/Android/Sdk/ndk/*; do
+    if [ -f "$c/source.properties" ]; then echo "$c"; return 0; fi
+  done
+  return 1
+}
+
+MUSL_ROOT=${MUSL_ROOT:-$(detect_musl_root || true)}
+
+# 用 ${VAR-default}（没有冒号）区分「没设」和「设成空」：设成空 = 明确不要
+LLVM_SRC=${LLVM_SRC-$(detect_llvm_src || true)}
+TARGETS=${TARGETS-"AArch64;ARM"}
+TARGET_TRIPLE=${TARGET_TRIPLE-aarch64-linux-musl}
+SYSROOT=${SYSROOT-$( [ -n "$MUSL_ROOT" ] && detect_sysroot_from "$MUSL_ROOT" || true )}
+GCC_TOOLCHAIN=${GCC_TOOLCHAIN-${MUSL_ROOT:-}}
+CDDA_SRC=${CDDA_SRC-$( [ -f "$HOME/Cataclysm-DDA/Makefile" ] && echo "$HOME/Cataclysm-DDA" || true )}
+CDDA_MODES=${CDDA_MODES-curses,tiles,android}
+ANDROID_NDK_HOME=${ANDROID_NDK_HOME-$(detect_ndk || true)}
+LLVM_BOOTSTRAP=${LLVM_BOOTSTRAP-1}
+
 WORK=${WORK:-$ROOT/pgo-work}
 JOBS=${JOBS:-$(nproc 2>/dev/null || echo 4)}
 TRAIN=${TRAIN:-$ROOT/training/corpus.sh}
-CDDA_SRC=${CDDA_SRC:-}
-CDDA_MODES=${CDDA_MODES:-curses}
 CDDA_SH=${CDDA_SH:-$ROOT/training/cdda.sh}
 BOOTSTRAP_SH=${BOOTSTRAP_SH:-$ROOT/training/llvm-bootstrap.sh}
 HOST_CC=${HOST_CC:-clang}
 HOST_CXX=${HOST_CXX:-clang++}
-TARGET_TRIPLE=${TARGET_TRIPLE:-aarch64-linux-musl}
-SYSROOT=${SYSROOT:-}
-GCC_TOOLCHAIN=${GCC_TOOLCHAIN:-}
-TARGETS=${TARGETS:-AArch64;ARM;X86}
 DRY=0
 ROUNDS=1
-LLVM_BOOTSTRAP=${LLVM_BOOTSTRAP:-0}
 
 die() { echo "[$PROG] 错误: $*" >&2; exit 1; }
+warn() { echo "[$PROG] 注意: $*" >&2; }
 say() { printf '\n== %s\n' "$*"; }
 run() {
   if [ "$DRY" = 1 ]; then printf '  $ %s\n' "$*"; else "$@"; fi
@@ -120,7 +188,8 @@ while [ $# -gt 0 ]; do
 done
 
 require_src() {
-  [ -n "${LLVM_SRC:-}" ] || die "请用 LLVM_SRC=<llvm-project 目录> 指定源码"
+  [ -n "${LLVM_SRC:-}" ] || die "找不到 llvm-project 源码。已自动找过 $ROOT/llvm-project、~/llvm-project 等位置，
+       用 LLVM_SRC=<llvm-project 目录> 指定一下"
   [ -d "$LLVM_SRC" ] || die "LLVM_SRC 不是目录: $LLVM_SRC"
   LLVM_SRC=$(cd "$LLVM_SRC" && pwd) || die "进不去 LLVM_SRC"
   [ -f "$LLVM_SRC/llvm/CMakeLists.txt" ] || die "$LLVM_SRC 下没有 llvm/CMakeLists.txt"
@@ -174,7 +243,9 @@ preflight_final() {
   grep -q 'LLVM_PROFDATA_FILE can only be specified when compiling with clang' \
     "$LLVM_SRC/llvm/cmake/modules/HandleLLVMOptions.cmake" \
     || echo "  注意: 源码里的 LLVM_PROFDATA_FILE 检查与预期不同，确认一下" >&2
-  [ -n "$SYSROOT" ] || die "最终阶段要交叉，请设 SYSROOT=<aarch64-linux-musl 的 sysroot 目录>"
+  [ -n "$SYSROOT" ] || die "找不到 aarch64-linux-musl 的 sysroot。已自动找过 ~/toolchains/aarch64-linux-musl-cross
+       与 /opt/aarch64-linux-musl-cross；用 scripts/deps-debian.sh --fetch-musl 下载，
+       或 SYSROOT=<sysroot 目录> 指定"
   [ -d "$SYSROOT" ] || die "SYSROOT 不是目录: $SYSROOT"
   # -static 链接要 libgcc.a / crtbeginT.o，这两个不在 sysroot 里，在 GCC 自己的
   # 目录下。缺 --gcc-toolchain 时 ld.lld 只会报 "cannot open crtbeginT.o" 和
@@ -406,6 +477,38 @@ final_build() {
   echo "下一步: scripts/makedk.sh <官方NDK> $fout out/android-ndk-r28b"
 }
 
+# 打印本次实际生效的参数。新终端里先跑这个，确认路径都对得上再开两小时的构建。
+config() {
+  local f
+  printf '工作目录      %s\n' "$WORK"
+  printf '并行度        %s\n' "$JOBS"
+  echo
+  printf '训练编译器    %s / %s\n' "$HOST_CC" "$HOST_CXX"
+  printf 'LLVM 源码     %s\n' "${LLVM_SRC:-（没找到，需要 LLVM_SRC=<目录>）}"
+  printf '              %s\n' "$(src_of LLVM_SRC)"
+  printf '最终后端      %s\n' "$TARGETS"
+  printf '              %s\n' "$(src_of TARGETS)"
+  printf '训练后端      %s\n' "$(train_targets)"
+  printf 'VP 计数器     %s（置空则关闭）\n' "${VP_COUNTERS-8}"
+  echo
+  printf '交叉目标      %s\n' "$TARGET_TRIPLE"
+  printf 'musl 根       %s\n' "${MUSL_ROOT:-（没找到）}"
+  printf 'SYSROOT       %s\n' "${SYSROOT:-（没找到）}"
+  printf '              %s\n' "$(src_of SYSROOT)"
+  printf 'GCC_TOOLCHAIN %s\n' "${GCC_TOOLCHAIN:-（没找到）}"
+  echo
+  printf 'LLVM 自举     %s\n' "$([ "$LLVM_BOOTSTRAP" = 1 ] && echo 开 || echo 关)"
+  printf 'CDDA 源码     %s\n' "${CDDA_SRC:-（没找到，只跑合成语料）}"
+  printf 'CDDA 档       %s\n' "$CDDA_MODES"
+  printf 'NDK           %s\n' "${ANDROID_NDK_HOME:-（没找到，android 档会跳过）}"
+  echo
+  # 目录/文件级的硬校验；找不到时只提示，不在这里退出（preflight 会给出更准确的话）
+  for f in "$LLVM_SRC" "$SYSROOT" "$GCC_TOOLCHAIN" "$CDDA_SRC" "$ANDROID_NDK_HOME"; do
+    [ -n "$f" ] && [ ! -e "$f" ] && printf '  ! 不存在: %s\n' "$f"
+  done
+  return 0
+}
+
 status() {
   echo "工作目录: $WORK"
   [ -d "$WORK" ] || { echo "  （还没开始）"; return; }
@@ -468,13 +571,23 @@ latest_round() {
   echo "$n"
 }
 
+# 每个命令开头打印一行生效参数，避免在新终端里对着一堆默认值猜
+config_brief() {
+  printf '  源码 %s\n' "${LLVM_SRC:-无}"
+  printf '  后端 %s（训练 %s）\n' "$TARGETS" "$(train_targets)"
+  printf '  sysroot %s | CDDA %s | NDK %s\n' \
+    "${SYSROOT:-无}" "${CDDA_SRC:-无}" "${ANDROID_NDK_HOME:-无}"
+}
+
 case $CMD in
+  config) config ;;
   status) status ;;
   prune) prune ;;
   round)
     require_src
     preflight_train
     mkdir -p "$WORK"
+    config_brief
     for r in $(seq 1 "$ROUNDS"); do
       prev=""
       [ "$r" -gt 1 ] && prev=$(profdata_of $((r - 1)))
@@ -518,6 +631,7 @@ case $CMD in
     require_src
     preflight_train; preflight_final
     mkdir -p "$WORK"
+    config_brief
     for r in $(seq 1 "$ROUNDS"); do
       prev=""
       [ "$r" -gt 1 ] && prev=$(profdata_of $((r - 1)))
