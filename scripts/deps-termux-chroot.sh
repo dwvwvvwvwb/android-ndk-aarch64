@@ -14,15 +14,24 @@
 #
 #   B. 在 Termux 里（有 $PREFIX）
 #      只做「建容器 + 送你进去」，不碰 apt。
-#      优先 chroot-distro（magisk 模块，内核 chroot，原生速度）；
-#      没有就 proot-distro 下 rootfs，再用 chroot 进（不用 proot login，那会慢几倍）。
+#      优先 chroot-distro（内核 chroot，原生速度）；没有就 proot-distro 下 rootfs，
+#      再用 chroot 进（不用 proot login，那会慢几倍）。
+#
+#   注意 chroot-distro 有好几个同名项目，命令语义略有差别，这里都认：
+#     - Magisk-Modules-Alt-Repo/chroot-distro：真·Magisk 模块，刷 zip 装，
+#       落到 /system/bin/chroot-distro，另需 osm0sis 的 BusyBox-NDK 模块
+#     - sabamdarif/chroot-distro（新版）：pip 包，Termux 里
+#       `pkg install python && pip install chroot-distro --break-system-packages`
+#     - 各种 fork（含 -suse 分支），只要命令在 PATH 里就能用
+#   `list` 的输出格式三家都不一样，所以安装与否不靠输出文本判断，见 cd_installed。
 #
 # 为什么不直接用 Termux 的 clang：它是 aarch64-linux-android（bionic），而 NDK 的
 # 宿主工具是 aarch64-linux-musl。三元组不同，前端 IR 就不同，PGO 的 CFG 哈希对
 # 不上，编出来的东西也不保证能在 proot/普通 Linux 上跑。
 #
 # 环境变量：
-#   CD_NAME=debian      chroot-distro 里的容器名
+#   CD_NAME=debian      容器名（list / login 用）
+#   CD_IMAGE=$CD_NAME   install 用的镜像名；pip 版认 docker 语法，可写 debian:12
 #   ROOTFS=<目录>       proot-distro 的 rootfs 路径
 #   MUSL_DIR=<目录>     musl 工具链位置，默认 ~/toolchains/aarch64-linux-musl-cross
 set -euo pipefail
@@ -32,6 +41,7 @@ HERE=$(cd "$(dirname "$0")/.." && pwd)
 MODE=check
 WITH_BOLT=0
 CD_NAME=${CD_NAME:-debian}
+CD_IMAGE=${CD_IMAGE:-$CD_NAME}
 ROOTFS=${ROOTFS:-${PREFIX:-}/var/lib/proot-distro/installed-rootfs/debian}
 # 只为了让冒烟测试能模拟「既不是 Termux 也不是 Debian」
 DEB_FILE=${DEB_FILE:-/etc/debian_version}
@@ -238,20 +248,38 @@ esac
 
 cd_run() { if [ "$BACKEND" = chroot-distro ]; then chroot-distro "$@"; else /system/bin/chroot-distro "$@"; fi; }
 
+# 判「装没装」不能只看 list 的文本：Magisk 模块版输出
+#   debian   [installed]   Debian 12
+# pip 版只列已安装的，还有的 fork 干脆没实现 list。所以先看 rootfs 目录
+# （几个实现都落在 /data/local/chroot-distro/<名字>），list 只作补充。
+cd_installed() {
+  local bare=${CD_NAME%%:*} out
+  [ -d "/data/local/chroot-distro/$CD_NAME" ] && return 0
+  [ -d "/data/local/chroot-distro/$bare" ] && return 0
+  out=$(cd_run list 2>/dev/null || true)
+  printf '%s\n' "$out" | grep -qw -- "$CD_NAME" && return 0
+  printf '%s\n' "$out" | grep -qw -- "$bare" && return 0
+  return 1
+}
+
 if [ "$BACKEND" = chroot-distro ] || [ "$BACKEND" = chroot-raw ]; then
-  installed=0
-  cd_run list 2>/dev/null | grep -qw "$CD_NAME" && installed=1
   case $MODE in
     enter)
-      [ "$installed" = 1 ] || die "还没有 $CD_NAME：先 --install"
+      cd_installed || die "还没有 $CD_NAME：先 --install"
       echo "进入 $CD_NAME（退出用 exit）"
-      cd_run login "$CD_NAME"
+      cd_run login "$CD_NAME" ||
+        die "进不去 $CD_NAME。用 chroot-distro list 看实际名字，CD_NAME=... 指定"
       ;;
     install)
-      if [ "$installed" = 0 ]; then
-        echo "  安装 $CD_NAME（下载 rootfs，几分钟）"
-        cd_run install "$CD_NAME" ||
-          die "chroot-distro install $CD_NAME 失败（已经装过？用 chroot-distro list 看名字，CD_NAME=... 指定）"
+      if cd_installed; then
+        ok "$CD_NAME 已经在了，跳过安装"
+      else
+        echo "  安装 $CD_IMAGE（下载 rootfs，几分钟）"
+        if ! cd_run install "$CD_IMAGE"; then
+          cd_installed ||
+            die "chroot-distro install $CD_IMAGE 失败。Magisk 模块版用 CD_NAME=debian，pip 版认 docker 名，可试 CD_IMAGE=debian:12"
+          warn "install 返回非零，但容器已经在了，继续"
+        fi
       fi
       cat <<EOF
 
@@ -275,7 +303,7 @@ EOF
       fi
       ;;
     *)
-      if [ "$installed" = 1 ]; then ok "$CD_NAME 已安装"; else no "$CD_NAME 未安装（--install 会装）"; fi
+      if cd_installed; then ok "$CD_NAME 已安装"; else no "$CD_NAME 未安装（--install 会装）"; fi
       echo
       echo "检查完毕：缺 $MISSING 项"
       if [ "$MISSING" = 0 ]; then exit 0; else exit 1; fi
@@ -338,7 +366,13 @@ if [ "$BACKEND" = proot-distro ]; then
 fi
 
 die "没有可用的容器后端。装一个：
-  chroot-distro（推荐，内核 chroot，原生速度）：Magisk 刷 chroot-distro.zip
-      （建议同时刷 busybox-ndk），然后建 \$PREFIX/bin/chroot-distro 包装：
-        su -c '/system/bin/chroot-distro list'
+  chroot-distro（推荐，内核 chroot，原生速度），两种都有：
+    a) Magisk 模块版：刷 Magisk-Modules-Alt-Repo/chroot-distro 的 zip，
+       并刷 osm0sis 的 BusyBox-NDK（要 v1.36.1，v1.32.1 有 bug）。
+       落到 /system/bin/chroot-distro，再建 \$PREFIX/bin 包装：
+         printf '#!/data/data/com.termux/files/usr/bin/bash\nexec su -c \"/system/bin/chroot-distro \$*\"\n' > \$PREFIX/bin/chroot-distro
+         chmod +x \$PREFIX/bin/chroot-distro
+    b) pip 版（不是 Magisk 模块，只要 root）：
+         pkg install -y python
+         pip install chroot-distro --break-system-packages
   proot-distro（免 root，慢好几倍）：pkg install proot-distro"

@@ -61,7 +61,8 @@ check "提醒 --install 会下"          "grep -q '\\-\\-install 会下' \"$T/pd
 
 say "假 Termux + aarch64 + 什么后端都没有"
 ( PATH="$T/empty:$T/fb:$PATH" PREFIX="$T/prefix" "$S" > "$T/nb.log" 2>&1 ) && bad "没有后端却通过了"
-check "给出安装 chroot-distro 的提示" "grep -q 'chroot-distro.zip' \"$T/nb.log\""
+check "给出 Magisk 模块版的装法"    "grep -q 'Magisk 模块版' \"$T/nb.log\""
+check "给出 pip 版的装法"            "grep -q 'pip install chroot-distro' \"$T/nb.log\""
 
 say "参数与帮助"
 ( "$S" --help >/dev/null 2>&1 ) || bad "--help 非零退出"

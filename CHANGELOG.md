@@ -1,5 +1,18 @@
 # 变更记录
 
+## 2026-12-03（chroot-distro 三种同名实现都认）
+
+上一版把 chroot-distro 一律说成「Magisk 模块」，不准确：同名项目至少三个，
+Magisk-Modules-Alt-Repo 的才是模块（还要配 osm0sis 的 BusyBox-NDK），
+sabamdarif 的是 pip 包（`pip install chroot-distro`），另有 -suse 一类 fork。
+
+- 「装没装」不再靠解析 `list` 输出：先看 `/data/local/chroot-distro/<名字>`，
+  list 只作补充（pip 版只列已安装，有的 fork 没实现 list）
+- `install` 用新增的 `CD_IMAGE`（默认同 `CD_NAME`），pip 版可写 `debian:12`；
+  返回非零但容器已在时不直接失败
+- 没有后端时的提示拆成 Magisk 模块版 / pip 版两条，附具体命令
+- README 同步，不再把 chroot-distro 等同于 magisk 模块
+
 ## 2026-12-03（Termux chroot 依赖脚本 + BOLT）
 
 手机上跑 aarch64 原生训练需要一套能对齐 musl 工具链的环境，Termux 原生 clang 是
@@ -7,7 +20,7 @@ bionic，triple 对不上，所以补了 chroot 那条路；顺手把 BOLT 从�
 「先探再做」。
 
 - `scripts/deps-termux-chroot.sh`：**双模式**，靠「有没有 `$PREFIX`」判断自己在哪。
-  Termux 侧只管容器（优先 `chroot-distro`，magisk 模块走内核 chroot；没有才退到
+  Termux 侧只管容器（优先 `chroot-distro`，走内核 chroot；没有才退到
   proot-distro 下 rootfs 再用 `chroot` 进，不用慢好几倍的 `proot login`），
   普通用户时用 `su` 重启自己。Debian 侧只装依赖：clang-19/lld-19/llvm-19/
   tablegen/`libclang-rt-19-dev` 等（bookworm 没有 clang-19 时自动加 apt.llvm.org），

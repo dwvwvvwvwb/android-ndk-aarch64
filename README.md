@@ -271,9 +271,14 @@ PROFILE_FROM=/path/round-1.profdata scripts/pgo.sh build
 ```
 
 脚本靠「有没有 `$PREFIX`」判断自己在 Termux 还是已经在 Debian 里：前者只管建容器
-和进去，后者只管装依赖。优先用 `chroot-distro`（magisk 模块，走内核 chroot，原生
-速度）；没有才退到 `proot-distro` 下 rootfs，再用 `chroot` 进（不是 `proot login`，
-那个慢好几倍）。
+和进去，后者只管装依赖。优先用 `chroot-distro`（走内核 chroot，原生速度）；没有才
+退到 `proot-distro` 下 rootfs，再用 `chroot` 进（不是 `proot login`，那个慢好几倍）。
+
+`chroot-distro` 有几个同名项目，脚本三种都认：Magisk 模块版（刷 zip，落到
+`/system/bin/chroot-distro`，另需 osm0sis 的 BusyBox-NDK）和 pip 版
+（`pkg install python && pip install chroot-distro --break-system-packages`，
+不是模块）。容器名不是 `debian` 时用 `CD_NAME=` 指定，pip 版要 docker 语法时用
+`CD_IMAGE=debian:12`。
 
 前置三条缺一不可：同一份 llvm-project commit、同版本 clang、同一套 sysroot 与
 `OPT_FLAGS`/`TARGETS`。手机侧注意散热、`JOBS` 压到 4、留 20GB 空间。
