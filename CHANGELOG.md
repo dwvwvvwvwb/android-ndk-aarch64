@@ -1,5 +1,21 @@
 # 变更记录
 
+## 2026-12-04（最终构建默认 ThinLTO）
+
+官方 `clang --version` 的 `+lto` 是「这个 clang 自身用 LTO 编的」，对应上游
+`LLVM_ENABLE_LTO`。之前一律传 OFF，等于白丢一层。
+
+- 新增 `LTO=thin|full|off`，**默认 thin**（与官方一致）；`LTO=`/`off`/`0` 都算关，
+  空值不能直接传给 `LLVM_ENABLE_LTO`（上游把任何非 OFF 值当 Full）
+- `LTO_LINK_JOBS` 默认 `min(JOBS/2, 4)`：ThinLTO backend 并行，全核在 8 GB
+  机器上会被 OOM 杀掉；同时给 `-Wl,--thinlto-jobs=N`（Full 没有这个参数）
+- 插桩训练侧仍固定 OFF：它只要跑得动、能采到 profile，LTO 只会让它慢一倍
+- PGO 与 LTO 顺序天然正确：哈希编译期、LTO 链接期，`-fprofile-instr-use`
+  与 `-flto=thin` 同命令行是标准组合
+- `preflight_final` 在可用内存 < 4 GB 时警告；`config` 打印 LTO 取值
+- 文档补「再叠一层：ThinLTO」一节，时间/磁盘预算按 LTO 分档
+- pgo-smoke 51 → 59 项
+
 ## 2026-12-04（源码统一钉在 llvmorg-19.1.7）
 
 `llvmorg-19.1.7` 就是 `release/19.x` 的末点（`cd708029e0b2`，19.x 不再出

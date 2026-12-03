@@ -226,6 +226,13 @@ scripts/pgo.sh status                     # 看进度；顺带列出各目录占
 scripts/pgo.sh prune                      # 磁盘紧张时删中间构建目录
 ```
 
+**最终构建默认带 ThinLTO**（`LLVM_ENABLE_LTO=Thin`，就是官方版本串里那个 `+lto`）。
+PGO 与 LTO 不冲突：profile 哈希在编译期按模块算，LTO 在链接期，顺序天然正确，
+官方也是 PGO + ThinLTO 一起用。代价是链接时间从几分钟涨到 20–40 分钟，`build-cross`
+目录也会胖一圈；内存紧就 `LTO_LINK_JOBS=2`，不要用 `LTO=full`（clang 这种单一大
+二进制峰值十几 GB，收益比 Thin 高不了多少）。插桩训练那一侧**不开** LTO，它只要
+跑得动、能采到 profile。
+
 每个长步骤的输出都会另存一份到 `pgo-work/logs/`（`train-build.log`、
 `final-build.log` 等），构建刷了几千行警告也能事后 `grep`。
 
@@ -413,8 +420,9 @@ docs/
   除了 upstream 的 bugfix 还有 Android 私有补丁（driver 的 16KB page 默认值、libc++ 改动等）。
   本仓库用 upstream `llvmorg-19.1.7`：同一 major、ABI 兼容，NDK 的 sysroot / libc++ /
   `libclang_rt.*` 与编译器版本解耦，日常编译、sanitizer、profile 运行时都能对上
-  （`INSTR_PROF_RAW_VERSION` 在 19.1.x 内稳定为 10）。真正拿不到的是 Android 那些私有
-  补丁和 BOLT/MLGO 那一层，属于重打包的固有差距。
+  （`INSTR_PROF_RAW_VERSION` 在 19.1.x 内稳定为 10）。四件套里 **LTO 能做**
+  （`LLVM_ENABLE_LTO=Thin`，默认已开），**PGO 要自己跑一遍**（`scripts/pgo.sh round`），
+  真正拿不到的是 **BOLT 与 MLGO**，以及 Android 那些私有补丁，属于重打包的固有差距。
 - **包偏瘦**：只编了 `clang;lld`，官方包里的这些宿主工具没有对应实现——
   `lldb`、`clangd`、`clang-tidy`、`llvm-bolt`、`merge-fdata`。Gradle/CMake
   常规构建不需要它们，原生调试和 IDE 会受影响。清单以包内
@@ -424,12 +432,14 @@ docs/
   版本或另想办法。
 - **`ndk-build` 依赖系统 `make`**：官方自带的 `prebuilt/<host>/bin/make` 是
   x86_64 的，已删。Termux/Linux 一般都有 `make`；没有的话先装。
-- 没有 PGO/BOLT，编译器热路径未优化，比官方慢约 25%；PGO 可以用
-  `scripts/pgo.sh` 补（尚未实跑验证），BOLT 暂缓（静态 musl 二进制 + 设备无 perf）；
+- 默认包没有 PGO/LTO，编译器热路径未优化，比官方慢约 25%；`scripts/pgo.sh`
+  现在默认带 ThinLTO（对齐官方 `+lto`），PGO 需自己跑一遍 `round`；BOLT 暂缓
+  （静态 musl 二进制 + 设备无 perf）。详见 [docs/pgo-bolt.md](docs/pgo-bolt.md)；
 - 只做了 r28b（`28.1.13356709`），其他版本需要改版本号并重新打包；
 - `source.properties` 保持官方原样，所以 AGP 的 `ndkVersion` 能直接匹配；
-  但 clang 的版本串厂商字段是 `Android NDK r28b aarch64 repack`，**不再**照抄官方的
-  `+pgo +bolt +lto +mlgo`——本包没有这些东西，照抄会误导解析版本串的构建系统；
+  但 clang 的版本串厂商字段是 `Android NDK r28b aarch64 repack`，**不照抄**官方的
+  `+pgo +bolt +lto +mlgo` 标记——这几个是官方构建的参数说明，我们的 PGO 要自己跑
+  才有，照抄会误导解析版本串的构建系统；
 - 仓库**不包含** NDK 二进制（体积和许可都不合适），只提供脚本和发布页产物。
 
 ## 相关项目

@@ -45,6 +45,8 @@
 #   HOST_CC=clang HOST_CXX=clang++ 训练阶段编译器，必须是 clang
 #   VP_COUNTERS=8                  value profile 每站点计数器数（6~8，置空关闭）
 #   OPT_FLAGS="-O3 -DNDEBUG"       训练与最终构建共用的优化级别（必须一致）
+#   LTO=thin                       最终构建的 LTO（thin/full/off，默认 thin，对齐官方 +lto）
+#   LTO_LINK_JOBS=<n>              ThinLTO 链接并行度；默认 min(JOBS/2, 4)，防 OOM
 #   PGO_WARN_MISMATCH=0            关掉 hash mismatch 警告（默认不关）
 #   PROFILE_FROM=<profdata>        build 直接用这份 profile，代替 WORK/profdata/round-N
 #                                  （用于「aarch64 机器上原生训练、拷回来只做构建」）
@@ -166,6 +168,13 @@ LLVM_BOOTSTRAP=${LLVM_BOOTSTRAP-1}
 # profile 不用重跑，只重跑最终构建。
 OPT_FLAGS=${OPT_FLAGS-"-O3 -DNDEBUG"}
 
+# 最终构建的 LTO。官方 NDK 的 clang 版本串带 +lto，就是 LLVM_ENABLE_LTO=Thin
+# 编出来的（Android 的 toolchain build 脚本一直是这么组合 PGO 与 ThinLTO）。
+# 上游只有 OFF/ON/Thin/Full 四档，ON 等于 Full；Full 对 clang 这种单一大二进制
+# 峰值内存十几 GB、链接一两个小时，收益比 Thin 高不了多少，所以默认 Thin。
+# 注意 profile 与 LTO 不冲突：哈希在编译期按模块算，LTO 在链接期，顺序是对的。
+LTO=${LTO-thin}
+
 WORK=${WORK-$(detect_work)}
 JOBS=${JOBS:-$(nproc 2>/dev/null || echo 4)}
 TRAIN=${TRAIN:-$ROOT/training/corpus.sh}
@@ -179,6 +188,20 @@ ROUNDS=1
 die() { echo "[$PROG] 错误: $*" >&2; exit 1; }
 warn() { echo "[$PROG] 注意: $*" >&2; }
 say() { printf '\n== %s\n' "$*"; }
+
+# LTO 取值规整成 CMake 认识的形式。空、off、no、0 都算关。
+# LLVM_ENABLE_LTO 内部 string(TOUPPER) 后比 "THIN"/"FULL"，其余非 OFF 值一律
+# 走 `-flto`（等于 Full），所以 off 必须明确传 OFF，不能传空。
+lto_cmake() {
+  case $(printf '%s' "${LTO-}" | tr 'A-Z' 'a-z') in
+    ""|off|no|0|none) echo OFF ;;
+    thin)             echo Thin ;;
+    full|on|yes|1)    echo Full ;;
+    *) die "LTO=$LTO 不认识（可取值：thin / full / off，默认 thin）" ;;
+  esac
+}
+
+lto_on() { [ "$(lto_cmake)" != OFF ]; }
 run() {
   if [ "$DRY" = 1 ]; then printf '  $ %s\n' "$*"; else "$@"; fi
 }
@@ -311,6 +334,16 @@ preflight_final() {
        通常就是 SYSROOT 的上一级：export GCC_TOOLCHAIN=$(dirname "$SYSROOT")"
   [ -d "$GCC_TOOLCHAIN" ] || die "GCC_TOOLCHAIN 不是目录: $GCC_TOOLCHAIN"
   [ -d "$GCC_TOOLCHAIN/lib/gcc" ] || warn "GCC_TOOLCHAIN 下没有 lib/gcc，--gcc-toolchain 可能仍然找不到 libgcc"
+  # ThinLTO 的 backend 在链接 clang 时并行跑，每个 job 峰值几百 MB 到 1 GB。
+  # final_build 已经把并行度压到 min(JOBS/2,4)，这里只在内存实在太小时提示一句。
+  if lto_on; then
+    local _avail
+    _avail=$(awk '/^MemAvailable:/{print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 0)
+    if [ "${_avail:-0}" -gt 0 ] && [ "$_avail" -lt 4096 ]; then
+      warn "可用内存只剩 ${_avail}MB。ThinLTO 链接 clang 峰值要几 GB，有被 OOM 杀掉的风险。
+       要么 LTO=off 重跑，要么 LTO_LINK_JOBS=2，要么先关掉占内存的进程。"
+    fi
+  fi
   TBLGEN=${LLVM_TABLEGEN:-$(command -v llvm-tblgen-19 || command -v llvm-tblgen || true)}
   CTBLGEN=${CLANG_TABLEGEN:-$(command -v clang-tblgen-19 || command -v clang-tblgen || true)}
   [ -n "$TBLGEN" ] && [ -x "$TBLGEN" ] || die "缺宿主 llvm-tblgen（交叉构建时 tablegen 必须在宿主上跑）"
@@ -368,6 +401,8 @@ train_build() {  # $1=轮次
     vp+=("-DCMAKE_C_FLAGS=$vpf")
     vp+=("-DCMAKE_CXX_FLAGS=$vpf")
   fi
+  # 插桩构建故意不开 LTO：它只要跑得动、能产 profile，LTO 会让它慢一倍、内存翻倍。
+  # profile 是编译期按模块采的，与链接期的 LTO 无关，所以最终构建开 Thin 不影响它。
   run_log train-config cmake -G Ninja -S "$LLVM_SRC/llvm" -B "$b" \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_C_FLAGS_RELEASE="$OPT_FLAGS" -DCMAKE_CXX_FLAGS_RELEASE="$OPT_FLAGS" \
@@ -523,6 +558,19 @@ final_build() {
     tc+=("-DCMAKE_C_FLAGS=$extra")
     tc+=("-DCMAKE_CXX_FLAGS=$extra")
   fi
+  # LTO：官方 NDK 的 +lto 就是 LLVM_ENABLE_LTO=Thin。ThinLTO 的 backend 在链接
+  # 期并行跑，单个 clang 二进制（静态链全部 LLVM 库）在 8 GB 机器上全核并行会
+  # 被 OOM 杀掉，所以把并行度压到 min(JOBS/2, 4)，可用 LTO_LINK_JOBS 覆盖。
+  local lto lto_opts=() link_flags="-static -fuse-ld=lld"
+  lto=$(lto_cmake)
+  if [ "$lto" != OFF ]; then
+    LTO_LINK_JOBS=${LTO_LINK_JOBS:-$(( JOBS / 2 ))}
+    [ "$LTO_LINK_JOBS" -lt 2 ] && LTO_LINK_JOBS=2
+    [ "$LTO_LINK_JOBS" -gt 4 ] && LTO_LINK_JOBS=4
+    lto_opts+=("-DLLVM_PARALLEL_LINK_JOBS=$LTO_LINK_JOBS")
+    [ "$lto" = Thin ] && link_flags="$link_flags -Wl,--thinlto-jobs=$LTO_LINK_JOBS"
+    echo "  LTO=$lto，链接 backend 并行 $LTO_LINK_JOBS（内存紧就调小 LTO_LINK_JOBS）"
+  fi
   run_log final-config cmake -G Ninja -S "$LLVM_SRC/llvm" -B "$fbuild" \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
@@ -531,7 +579,7 @@ final_build() {
     -DCMAKE_SYSROOT="$SYSROOT" \
     -DCMAKE_C_FLAGS_RELEASE="$OPT_FLAGS" \
     -DCMAKE_CXX_FLAGS_RELEASE="$OPT_FLAGS" \
-    -DCMAKE_EXE_LINKER_FLAGS="-static -fuse-ld=lld" \
+    -DCMAKE_EXE_LINKER_FLAGS="$link_flags" \
     -DCMAKE_FIND_LIBRARY_SUFFIXES=".a" \
     -DCMAKE_INSTALL_PREFIX="$fout" \
     -DCMAKE_SKIP_INSTALL_RPATH=TRUE \
@@ -540,7 +588,8 @@ final_build() {
     -DLLVM_TABLEGEN="$TBLGEN" -DCLANG_TABLEGEN="$CTBLGEN" \
     -DLLVM_ENABLE_PROJECTS="clang;lld" \
     -DLLVM_TARGETS_TO_BUILD="$TARGETS" \
-    -DBUILD_SHARED_LIBS=OFF -DLLVM_ENABLE_LTO=OFF -DLLVM_ENABLE_PIC=OFF \
+    -DBUILD_SHARED_LIBS=OFF -DLLVM_ENABLE_LTO="$lto" -DLLVM_ENABLE_PIC=OFF \
+    ${lto_opts[@]+"${lto_opts[@]}"} \
     -DLLVM_ENABLE_ZLIB=OFF -DLLVM_ENABLE_ZSTD=OFF -DLLVM_ENABLE_LIBXML2=OFF \
     -DLLVM_ENABLE_LIBEDIT=OFF -DLLVM_ENABLE_CURL=OFF \
     -DLLVM_ENABLE_FFI=OFF -DLLVM_ENABLE_LIBPFM=OFF -DLLVM_ENABLE_MODULES=OFF \
@@ -586,6 +635,7 @@ config() {
   printf '训练后端      %s\n' "$(train_targets)"
   printf 'VP 计数器     %s（置空则关闭）\n' "${VP_COUNTERS-8}"
   printf '优化级别      %s（训练与最终共用）\n' "$OPT_FLAGS"
+  printf 'LTO           %s（最终构建；LTO=off 关闭，full 慎用）\n' "$(lto_cmake)"
   printf 'mismatch 警告 %s\n' "$([ "${PGO_WARN_MISMATCH-1}" = 0 ] && echo 关 || echo 开)"
   [ -n "${PROFILE_FROM:-}" ] && printf '外部 profile  %s（build 时使用，不读 WORK/profdata）\n' "$PROFILE_FROM"
   echo

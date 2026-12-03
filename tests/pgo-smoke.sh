@@ -200,6 +200,10 @@ check "不再传 CLANG_BUILD_TESTS / LLVM_ENABLE_TERMINFO" \
   "! grep -qE 'CLANG_BUILD_TESTS|LLVM_ENABLE_TERMINFO' \"$FAKE_LOG\""
 check "默认不关 hash mismatch 警告"                "! grep -q 'Wno-backend-plugin' \"$T/final.log\""
 check "训练与最终构建都留了日志文件"              "[ -f \"$WORK/logs/train-build.log\" ] && [ -f \"$WORK/logs/final-build.log\" ]"
+# LTO 默认 Thin（对齐官方 +lto）；Full 没有 --thinlto-jobs，不能混传
+check "最终构建默认 LLVM_ENABLE_LTO=Thin"          "grep -q 'LLVM_ENABLE_LTO=Thin' \"$FAKE_LOG\""
+check "ThinLTO 限制链接并行（防 OOM）"             "grep -q -- '--thinlto-jobs=' \"$FAKE_LOG\""
+check "训练构建不开 LTO（只有训练那次是 OFF）"    "[ \"\$(grep -c 'LLVM_ENABLE_LTO=OFF' \"$FAKE_LOG\")\" = 1 ]"
 
 say "续跑与 dry-run"
 before=$(wc -l < "$FAKE_LOG")
@@ -225,6 +229,17 @@ check "PROFILE_FROM 时不引用 round-2.profdata"   "! grep -q 'round-2.profdat
     scripts/pgo.sh build --rounds 2 --dry-run > "$T/dryext2.log" 2>&1 ) \
   && bad "PROFILE_FROM 指向不存在的文件却成功了"
 check "PROFILE_FROM 不存在时报错退出"            "grep -q 'PROFILE_FROM 指向的文件不存在' \"$T/dryext2.log\""
+
+# LTO 三档：off 要明确传 OFF（空值会被 LLVM 当成 Full）；full 没有 --thinlto-jobs
+( cd "$ROOT" && WORK=$T/pgo-ltooff LTO=off scripts/pgo.sh build --rounds 2 --dry-run > "$T/dryoff.log" 2>&1 ) || true
+check "LTO=off 传 OFF"                            "grep -q 'LLVM_ENABLE_LTO=OFF' \"$T/dryoff.log\""
+check "LTO=off 不传 --thinlto-jobs"               "! grep -q -- '--thinlto-jobs=' \"$T/dryoff.log\""
+( cd "$ROOT" && WORK=$T/pgo-ltofull LTO=full scripts/pgo.sh build --rounds 2 --dry-run > "$T/dryfull.log" 2>&1 ) || true
+check "LTO=full 传 Full"                          "grep -q 'LLVM_ENABLE_LTO=Full' \"$T/dryfull.log\""
+check "LTO=full 不传 --thinlto-jobs"              "! grep -q -- '--thinlto-jobs=' \"$T/dryfull.log\""
+( cd "$ROOT" && WORK=$T/pgo-ltox LTO=bogus scripts/pgo.sh build --rounds 2 --dry-run > "$T/drybad.log" 2>&1 ) \
+  && bad "LTO=bogus 没报错"
+check "LTO 取值非法时报错"                        "grep -q 'LTO=bogus 不认识' \"$T/drybad.log\""
 
 say "status"
 ( cd "$ROOT" && scripts/pgo.sh status > "$T/status.log" 2>&1 ) || true

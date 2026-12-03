@@ -1,10 +1,11 @@
 # PGO / BOLT：把慢掉的 25% 找回来
 
-现状是没有 PGO/BOLT 的自编 clang，比官方 NDK 里的 clang 慢约 25%（体感数字，
-测法见文末）。官方那 25% 主要来自 PGO + BOLT + `-mcpu` 调优，不是代码差异。
+现状是没有 PGO/LTO 的自编 clang，比官方 NDK 里的 clang 慢约 25%（体感数字，
+测法见文末）。官方那 25% 主要来自 PGO + ThinLTO + BOLT + `-mcpu` 调优，不是代码差异。
 
 结论先说：**PGO 值得做，纯 x86_64 PC 上就能跑完整条链**（跨架构会有部分函数拿不到
-profile，量级见下）；BOLT 暂时别做。要 100% 匹配得在 aarch64 设备上训练一次。
+profile，量级见下）；**ThinLTO 直接开**（一个 CMake 参数，已设默认）；BOLT 暂时别做。
+要 100% 匹配得在 aarch64 设备上训练一次。
 
 ## 一条硬约束：只能由 clang 编译
 
@@ -82,8 +83,9 @@ scripts/pgo.sh all --dry-run        # 只打印命令，先对一遍参数
 | 跑训练（加 LLVM 自举） | +60–90 min | `--with-llvm-bootstrap` |
 | 跑训练（加 CDDA 三档） | +90–160 min | `CDDA_MODES=curses,tiles,android` |
 | merge | 秒级到几分钟 | 取决于 profraw 总量 |
-| 最终交叉构建 | 35–90 min | 带 profile 的优化比普通 Release 慢 |
-| **合计** | **2–3 h（仅合成）/ 4–6 h（全语料）** | 全自动，可挂着睡觉 |
+| 最终交叉构建（`LTO=thin`） | 60–120 min | 比无 LTO 多 20–40 min 的链接；纯编译部分不变 |
+| 最终交叉构建（`LTO=off`） | 35–90 min | 带 profile 的优化比普通 Release 慢 |
+| **合计** | **2.5–4 h（仅合成）/ 5–7 h（全语料）** | 全自动，可挂着睡觉 |
 
 一轮几小时听着吓人，但它是「挂机时长」而不是「占用时长」—— 睡前起，醒来收。
 
@@ -96,13 +98,14 @@ scripts/pgo.sh all --dry-run        # 只打印命令，先对一遍参数
 | LLVM 自举训练目录 | 15–20 GB |
 | CDDA 源码树 + obj（三档） | 10–13 GB |
 | profraw / profdata | 1–3 GB |
-| 交叉构建目录 | 15–25 GB |
+| 交叉构建目录（`LTO=thin`） | 25–40 GB |
+| 交叉构建目录（`LTO=off`） | 15–25 GB |
 | 最终安装目录（TOOLCHAIN_ONLY） | 3–5 GB |
-| **峰值（仅合成语料）** | **30–45 GB** |
-| **峰值（全语料）** | **80–100 GB** |
+| **峰值（仅合成语料）** | **40–60 GB** |
+| **峰值（全语料）** | **90–115 GB** |
 
 空间不够时用 `scripts/pgo.sh prune` 删掉已完成的中间构建目录（profile、stamp、
-最终产物都保留）。`status` 会列出每个目录的占用，先看清再决定删哪个：
+最终产物都保留；`build-cross/lto.cache` 会一起删掉，下次链接要重跑一遍 backend）。`status` 会列出每个目录的占用，先看清再决定删哪个：
 
 ```sh
 scripts/pgo.sh status
@@ -262,6 +265,47 @@ PROFILE_FROM=/path/to/round-1.profdata scripts/pgo.sh build
 `cd708029e0b2`）。写 tag 而不是分支，是因为分支理论上还能前进，而 PGO 要求两边
 字节级同一份源码；`scripts/pgo.sh config` 会打 `commit xxxxxxxx（tag）`，如果当前
 不在任何 tag 上（describe 出 `xxx-N-gHASH`）还会额外提醒一句。
+
+
+## 再叠一层：ThinLTO
+
+官方 `clang --version` 里的 `+lto` 不是「支持 LTO」，是**这个 clang 自身用 LTO 编的**。
+上游对应 `LLVM_ENABLE_LTO`，取值只有四种：
+
+| 值 | 效果（19.x `HandleLLVMOptions.cmake`） |
+| --- | --- |
+| `OFF` | 不加任何 flag（默认） |
+| `ON` | 等价 `Full` |
+| `Thin` | `-flto=thin` + 链接期 `--thinlto-cache-dir=<build>/lto.cache` |
+| `Full` | `-flto=full`，单线程全局优化 |
+
+脚本默认传 `Thin`，理由三条：
+
+1. **clang 是一个巨大的静态二进制**（`BUILD_SHARED_LIBS=OFF`，全部 LLVM 库链进去）。
+   Full LTO 要在链接期把 4000 多个 TU 的 bitcode 一次性加载做全局优化，峰值内存
+   十几 GB、链接一两个小时；Thin 是分模块并行的，通常 20–40 分钟、几 GB。
+2. Full 相对 Thin 的收益通常只有 1–2%，而失败方式（OOM 被杀）很不友好。
+3. 官方 NDK 用的也是 Thin，不是 Full。
+
+**与 PGO 的先后是天然的**：profile 哈希在编译期按模块算，LTO 在链接期合并模块，
+所以 `-fprofile-instr-use` 和 `-flto=thin` 同时在命令行上是标准组合（编译器 release
+流程一直这么干）。ThinLTO 的 import 还会参考 profile 里的 hotness，比无 profile 时
+更准 —— 这是 PGO+LTO 比单独任一项都强的原因。
+
+代价与坑：
+
+- `build-cross` 目录会胖 50%–100%（bitcode 比 `.o` 大），时间主要花在最后的链接；
+- ThinLTO 的 backend 并行会吃内存，脚本把并行度压到 `min(JOBS/2, 4)`（`LTO_LINK_JOBS`
+  可覆盖），8 GB 机器也能过；`LTO=off` 可退回原样；
+- 交叉场景下 `libc.a` / `crtbeginT.o` 是普通 ELF，不参与 LTO，混链没问题；
+- lld 是必须的（`-fuse-ld=lld` 已在链接 flags 里），它会走内置的 LTO，不需要
+  `LLVMgold.so`；
+- `build-cross/lto.cache` 删掉会重跑一遍 backend，`prune` 会一起删 —— 想保留增量
+  链接就别 prune。
+
+**MLGO 没做**：官方那个 `+mlgo` 要在编译时内嵌/加载内联决策模型，19.x 支持
+`-mllvm -enable-ml-inliner`，但模型文件和训练流程都是另一套工程，收益在
+1–2% 量级，不划算。
 
 
 ## BOLT：先探，别指望
