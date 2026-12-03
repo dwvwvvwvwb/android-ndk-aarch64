@@ -38,3 +38,7 @@ jobs:
         run: bash tests/cdda-smoke.sh
       - name: 合成语料（aarch64 目标）冒烟测试
         run: bash tests/corpus-smoke.sh
+      - name: BOLT 冒烟测试
+        run: bash tests/bolt-smoke.sh
+      - name: Termux chroot 依赖脚本冒烟测试
+        run: bash tests/termux-chroot-smoke.sh

@@ -1,5 +1,22 @@
 # 变更记录
 
+## 2026-12-03（Termux chroot 依赖脚本 + BOLT）
+
+手机上跑 aarch64 原生训练需要一套能对齐 musl 工具链的环境，Termux 原生 clang 是
+bionic，triple 对不上，所以补了 chroot 那条路；顺手把 BOLT 从「暂时不做」变成
+「先探再做」。
+
+- `scripts/deps-termux-chroot.sh`：识别 Termux/aarch64/root（普通用户时用 `su` 重启
+  自己），用 proot-distro 下 Debian arm64 rootfs，`--install` 在 chroot 里装
+  clang-19/lld/llvm-19/tablegen/`libclang-rt-19-dev` 等（bookworm 没有 clang-19 时
+  自动加 apt.llvm.org），`--enter` 挂好 /proc /sys /dev 并把仓库 bind 到 `/root/repo`，
+  `--bolt` 顺带检查 llvm-bolt 与 perf_event 权限。
+- `scripts/bolt.sh`：`probe` 把 clang 复制一份交给 llvm-bolt 改写、再执行 `--version`
+  （静态 PIE 常见「改完不报错但跑不起来」），`apply` 带 `-data` 正式做、原件备份成
+  `clang.prebold`、产物跑不起来自动保留原件。
+- 测试 +16（bolt 10、termux-chroot 6），CI 两个新套件。
+
+
 ## 2026-12-03（跨架构 profile 的真实代价 + `PROFILE_FROM`）
 
 实测把 hash mismatch 的账算清了：1600/4003 个 TU 时 1917 条警告、415 个文件、

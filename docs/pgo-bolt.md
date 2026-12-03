@@ -239,8 +239,12 @@ flag，做完一次可以一直复用。
 流程：
 
 ```sh
-# 1) aarch64 设备上（root + chroot Debian，别用 Termux 原生：triple 是 bionic）
-scripts/pgo.sh round            # 产 pgo-work/profdata/round-1.profdata
+# 0) 手机 + Termux + root：建 Debian arm64 chroot 并装齐依赖
+scripts/deps-termux-chroot.sh --install
+scripts/deps-termux-chroot.sh --enter      # 进去，仓库 bind 在 /root/repo
+
+# 1) aarch64 设备上（别用 Termux 原生 clang：triple 是 bionic）
+cd /root/repo && JOBS=4 scripts/pgo.sh round   # 产 pgo-work/profdata/round-1.profdata
 
 # 2) 拷回 PC，直接拿来构建
 PROFILE_FROM=/path/to/round-1.profdata scripts/pgo.sh build
@@ -253,19 +257,33 @@ PROFILE_FROM=/path/to/round-1.profdata scripts/pgo.sh build
 `pgo-work/train-build-r1/CMakeCache.txt` 一起带回 PC，`build` 会拿它对账优化级别。
 
 
-## BOLT：暂时不做
+## BOLT：先探，别指望
 
-- BOLT 的 profile 与**具体二进制**绑定（build-id / 地址），必须在 aarch64 上采；
-  Android 非 root 设备没有 `perf_event`，只能走 `llvm-bolt -instrument` 打桩后跑一次
-  —— 那一次得在手机上跑完整构建，正好是想避免的事。
-- 更关键：本包宿主工具是 **静态链接 musl** 二进制。BOLT 对完全静态的可执行文件
-  支持有限（重定位、跳转表处理都会有麻烦），不是加个 flag 就能过。
-- 结论：先把 PGO 做完（那一步就能吃掉大部分差距），BOLT 等有了带 perf 的
-  aarch64 机器、并且愿意处理静态二进制再说。
+BOLT 和 PGO 不一样，它的 profile 与**具体二进制**绑定（build-id / 地址），所以
+必须在 aarch64 上采、在 aarch64 上做（或至少处理 aarch64 的 ELF）。真动手前先回答
+两个问题，脚本已经包好了：
 
-真要试，顺序是：`makedk` 出包 → 在设备上 `perf record` 或 `-instrument` 采集 →
-回 PC 用 `llvm-bolt`（需 `-DLLVM_TARGETS_TO_BUILD` 含 AArch64）处理 `bin/clang` →
-替换后重新打包。这一步目前没有脚本，属于实验。
+```sh
+scripts/deps-termux-chroot.sh --bolt    # llvm-bolt 有没有、perf_event 给不给用
+scripts/bolt.sh probe                   # llvm-bolt 能不能处理我们这个静态 musl 二进制
+```
+
+`probe` 做的事：把 `pgo-work/llvm-install-pgo/bin/clang` 复制到临时目录，用
+`llvm-bolt` 改写一遍，再执行 `--version`。**能跑才算可行**，因为静态 PIE 的失败
+方式常常是「改完了、不报错、跑不起来」。
+
+- `llvm-bolt` 有、`perf` 能用 → `perf record -e cycles:u -j any,u -o perf.data -- clang ...`，
+  然后 `scripts/bolt.sh apply --data=perf.data`。
+- `llvm-bolt` 有、`perf_event` 被内核/SELinux 拒 → 走 `llvm-bolt clang -instrument -o clang.inst`，
+  拿 `clang.inst` 跑一轮真实编译（约 2–3 倍慢），产出 `default.fdata` 再 `apply`。
+- `probe` 失败 → 放弃。静态链接 musl 的 ET_DYN（无 `PT_INTERP`）是 BOLT 的老难点，
+  不值得为此把产物改成动态链接（Termux 上没有 musl loader）。
+
+顺序不能错：**BOLT 在 `makedk.sh` 之前**。`makedk` 会 strip，符号没了 BOLT 就分析不了。
+`apply` 会把原件备份成 `clang.prebold`，产物跑不起来就自动保留原件。
+
+真要试，顺序是：`pgo.sh build` → 设备上采 profile → `bolt.sh apply` → `makedk` 打包 →
+`verify.sh` 自检。最后这一步别省，BOLT 改坏的东西 `--version` 不一定暴露。
 
 ## 怎么量「慢 25%」
 

@@ -22,7 +22,8 @@ clang 19.0.0 · lld · 静态 aarch64-musl 宿主工具
 | CMake 工具链（arm64 PIE） | 已验证（旧包；CDDA 安卓包就是用它编的） |
 | `ndk-build`（`libhello.so` + `libc++_shared.so`） | 已验证（旧包） |
 | 性能 | 比官方 clang 慢约 25%（构建耗时体感，未做基准），无 PGO/BOLT |
-| PGO | 脚本已就绪（`scripts/pgo.sh`），可续跑；**尚未实跑出过带 profile 的包** |
+| PGO | 脚本已就绪，可续跑；跨架构会丢掉部分热函数（Sema/SCEV 一类），要 100% 匹配需在 aarch64 上训练 |
+| BOLT | 有 `scripts/bolt.sh`，但静态 musl 二进制能否被 BOLT 处理未定，先 `probe` |
 | lldb / clangd / clang-tidy / bolt | 不包含（只编了 clang + lld） |
 | **发布产物** | **暂无**。仓库里没有 Release，也没有 tar.xz |
 
@@ -196,11 +197,16 @@ KEEP=1 bash tests/makedk-smoke.sh # 保留临时目录，方便看生成的文�
 
 PGO 有一份同类的：`bash tests/pgo-smoke.sh`（假 cmake/clang，验证阶段机与 flag）。
 
-## PGO（可选，全程不需要手机）
+## PGO（可选）
 
 默认包没有 PGO。想要那 25% 的话，用 `scripts/pgo.sh`：插桩编译 x86_64 clang →
-跑训练 → merge profile → 用宿主 clang 交叉到 aarch64 编最终版。profile 在 IR 层
-按函数名 + CFG 哈希匹配，跨架构可用，所以整条链路都在 PC 上，手机只用来最后验收。
+跑训练 → merge profile → 用宿主 clang 交叉到 aarch64 编最终版。
+
+**跨架构会丢一部分 profile。** profile 按「函数名 + CFG 哈希」匹配，而 x86_64 与
+aarch64 编同一份源码的前端 IR 本来就不同（`char` 符号性、`long double`、
+`__aarch64__` 分支、libstdc++ 版本）。实测 1600/4003 个 TU 时：1917 条 hash
+mismatch、415 个文件、丢掉 1.04e12 次计数，top 全是 `SemaDeclCXX`、`SemaExpr`、
+`SLPVectorizer` 这类热代码。想完全匹配就得在 aarch64 上训练一次，见下面「在手机上训练」。
 
 ```sh
 scripts/pgo.sh config                     # 新开终端先看它认出来的路径
@@ -242,8 +248,38 @@ PGO 峰值：只编 LLVM 约 30~45GB，加全语料 80~100GB。构建目录默�
 （很多机器上它是内存盘，几 GB 就直接 ENOSPC）。
 
 注意：`LLVM_PROFDATA_FILE` 硬性要求编译器是 clang，所以 PGO 这条线**不能用**
-`build-llvm-cross.sh` 里的 musl GCC。细节、时间预算和 BOLT 为什么先不做，见
-[docs/pgo-bolt.md](docs/pgo-bolt.md)。
+`build-llvm-cross.sh` 里的 musl GCC。
+
+### 在手机上训练（可选，profile 完全匹配）
+
+手上有一台能借几天的 aarch64 设备（root 手机、开发板、服务器都行）时，可以让
+插桩 clang 本身就是 aarch64 二进制，哈希全部对上：
+
+```sh
+scripts/deps-termux-chroot.sh --install   # Termux + root：建 Debian arm64 chroot
+scripts/deps-termux-chroot.sh --enter     # 进去，仓库 bind 在 /root/repo
+cd /root/repo && JOBS=4 scripts/pgo.sh round     # 一晚到一天，中断可续
+# 拷 pgo-work/profdata/round-1.profdata 回 PC
+PROFILE_FROM=/path/round-1.profdata scripts/pgo.sh build
+```
+
+前置三条缺一不可：同一份 llvm-project commit、同版本 clang、同一套 sysroot 与
+`OPT_FLAGS`/`TARGETS`。手机侧注意散热、`JOBS` 压到 4、留 20GB 空间。
+
+### BOLT（可选，先探再做）
+
+BOLT 的 profile 与具体二进制绑定，必须在 aarch64 上采。本包的宿主工具是静态链接
+musl（ET_DYN 无 `PT_INTERP`），是 BOLT 的老难点，所以先花五分钟探：
+
+```sh
+scripts/deps-termux-chroot.sh --bolt    # llvm-bolt 有没有、perf_event 给不给用
+scripts/bolt.sh probe                   # 改写一份副本并执行 --version，能跑才算数
+scripts/bolt.sh apply --data=perf.data  # 正式做；原件备份成 clang.prebold
+```
+
+`probe` 不过就放弃，别为此把产物改成动态链接（Termux 没有 musl loader）。
+
+细节、时间预算和失败案例见 [docs/pgo-bolt.md](docs/pgo-bolt.md)。
 
 ### 插桩构建第一个链接就失败
 
@@ -271,7 +307,9 @@ scripts/
   fetch-ndk.sh          下载并校验官方 NDK 骨架
   build-llvm-cross.sh   路线 A：x86_64 交叉编译 clang/lld（musl GCC）
   build-llvm-native.sh  路线 B：aarch64 本机原生编译
-  pgo.sh                PGO 编排（x86_64 采集 + clang 交叉出包，可续跑）
+  pgo.sh                PGO 编排（x86_64 采集 + clang 交叉出包，可续跑；PROFILE_FROM 吃外部 profile）
+  deps-termux-chroot.sh Termux + root：建 Debian arm64 chroot 并装齐依赖（--install/--enter/--bolt）
+  bolt.sh               BOLT：probe 探可行性、apply 应用 profile（先改写副本并试跑）
   makedk.sh             把编译结果装进官方骨架并打包
   verify.sh             成品自检（静态检查 + CMake/ndk-build 实编，支持 --quick）
 training/
@@ -284,6 +322,8 @@ tests/
   makedk-smoke.sh       makedk.sh 的离线冒烟测试（假 ELF，不需要真 NDK）
   verify-smoke.sh       verify.sh 的离线冒烟测试（假成品包，x86_64 上跑 --quick）
   pgo-smoke.sh          pgo.sh 的离线冒烟测试（假 cmake/clang/llvm-profdata）
+  bolt-smoke.sh         bolt.sh 的离线冒烟测试（假 llvm-bolt）
+  termux-chroot-smoke.sh 环境判定的离线冒烟测试（非 Termux / 非 aarch64 / 无 rootfs）
   cdda-smoke.sh         cdda.sh 的离线冒烟测试（假 CDDA 树 + worktree）
   CMakeLists.txt        CMake 工具链冒烟测试
   ndk-build/            ndk-build 冒烟测试（Android.mk + Application.mk）
