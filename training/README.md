@@ -13,6 +13,7 @@ PGO 记录的是 **clang 进程自己** 的执行轨迹。所以「训练」= �
 | `corpus.sh`（默认） | 合成 52 次编译，覆盖模板/STL/诊断 | 5–10 min | < 1 GB |
 | `llvm-bootstrap.sh` | 用插桩 clang 再编一遍 LLVM/Clang 自身 | 60–90 min | 15–20 GB |
 | `cdda.sh` | 编 Cataclysm-DDA 三个配置 | 90–160 min | 10–13 GB |
+| `sdl3.sh` | 编 SDL3（host 带 image/ttf/mixer，aarch64 只编本体） | 1–2 min | < 1 GB |
 
 三档的收益不是线性的：`corpus.sh` 就能吃掉大部分该吃的热路径，真实项目主要是
 把「大文件的模板深度实例化」「超大 TU 的寄存器分配」「诊断格式化」补上。
@@ -60,6 +61,34 @@ CDDA_SRC=~/Cataclysm-DDA CDDA_MODES=curses,tiles scripts/pgo.sh round
   profile 没有任何贡献，纯属浪费时间。
 
 依赖：`scripts/deps-debian.sh --cdda --install`。
+
+## SDL3
+
+`training/sdl3.sh` 编 SDL3 本身，给 CDDA 的 `tiles` 档铺路：
+
+```sh
+# 默认 ~/SDL；同级目录有 SDL_image / SDL_ttf / SDL_mixer 就一起编
+training/sdl3.sh --src ~/SDL --prefix /opt/sdl3
+training/sdl3.sh --src ~/SDL --target android --ndk ~/android-ndk-r28b --prefix /opt/sdl3-arm64
+```
+
+| 目标 | 编什么 | 为什么 |
+|---|---|---|
+| `host` | SDL3 + SDL3_image + SDL3_ttf + SDL3_mixer | `tiles` 要 ≥ 3.4.0，bookworm 没有；装好后 `PKG_CONFIG_PATH=<prefix>/lib/pkgconfig` 就能编 tiles。image/ttf 是 `TILES=1` 要的，mixer 是 `SOUND=1` 要的 |
+| `android` | 只 SDL3 本体 | 覆盖 `Target/AArch64`；image/ttf 交叉要 freetype/harfbuzz，不值 |
+
+为什么这一份值得记进语料：`tiles` 一定要链接 SDL3，所以这遍编译**本来就跑不掉**；
+PGO 采的是 clang 进程，被编的代码不加任何 flag，所以用插桩 clang 编和普通 clang
+编代价完全一样 —— 不采白不采。host 实测四个库共 314 个 C TU、8 核一分钟内
+（28 MB），mixer 自带 stb_vorbis/dr_flac/dr_mp3/timidity，不用额外系统解码器。
+
+几个构建上的取舍：
+
+- **只用 dummy 后端**。训练只编不跑，`-DSDL_UNIX_CONSOLE_BUILD=ON` 加关掉
+  X11/Wayland/KMSDRM/ALSA/PipeWire，不依赖任何图形/音频头文件。
+- **纯 C 项目不传 `CMAKE_CXX_*`**，否则 CMake 会打一句「variables were not used」。
+- **android 版不装给 CDDA 用**。那一份只为了让 aarch64 后端跑一遍；
+  `tiles` 的交叉链接本来就过不了（见上）。
 
 ## LLVM 自举
 

@@ -77,6 +77,11 @@ cdda_version() {
     return 0
   done
 }
+# 自己编的 SDL3 装在非系统前缀时，让 pkg-config 先看到它（tiles 档要用）
+if [ -n "${SDL3_PREFIX:-}" ] && [ -d "$SDL3_PREFIX/lib/pkgconfig" ]; then
+  export PKG_CONFIG_PATH="$SDL3_PREFIX/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+fi
+
 _v=$(cdda_version || true)
 say "源码: $SRC（版本 ${_v:-未知}）"
 [ -f "$SRC/doc/c++/COMPILING.md" ] || warn "没找到 doc/c++/COMPILING.md，这可能是很老的 CDDA"
@@ -159,6 +164,16 @@ mode_tiles() {
     if pkg-config --exists sdl3 2>/dev/null; then
       if ! pkg-config --atleast-version=3.4.0 sdl3 2>/dev/null; then
         warn "SDL3 版本 $(pkg-config --modversion sdl3)，低于要求的 3.4.0，跳过 tiles"
+        return 0
+      fi
+      # TILES=1 要 image/ttf，SOUND=1 要 mixer；缺一个 make 都会在后期炸成一片
+      # 头文件找不到，不如在这里说清楚。
+      local m miss=()
+      for m in sdl3-image sdl3-ttf sdl3-mixer; do
+        pkg-config --exists "$m" 2>/dev/null || miss+=("$m")
+      done
+      if [ ${#miss[@]} -gt 0 ]; then
+        warn "缺 ${miss[*]} 的 .pc，跳过 tiles（放 SDL_* 源码到 ~/，pgo.sh 会先编）"
         return 0
       fi
     elif pkg-config --exists sdl2 2>/dev/null; then

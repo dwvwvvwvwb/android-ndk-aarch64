@@ -129,6 +129,8 @@ scripts/pgo.sh prune
 | 合成 C++（aarch64 目标） | 设了 `SYSROOT` 就自动跑 | 覆盖 aarch64 后端 —— NDK 真正干活的地方 |
 | CDDA `curses` | `CDDA_SRC=... CDDA_MODES=curses` | 一千多个真实 TU，性价比最高 |
 | CDDA `tiles` / `android` | `CDDA_MODES=curses,tiles,android` | 有 SDL3 才编 tiles；android 允许只编过一部分 |
+| SDL3（host） | `SDL3_SRC=...`（默认探测 `~/SDL`） | tiles 本来就得有它（含 image/ttf/mixer）；三百多个 C TU 顺便采进 profile |
+| SDL3（aarch64 目标） | 同上，且有 NDK | 覆盖 `Target/AArch64`，顺带产出可用的 SDL3-android |
 | LLVM 自举 | `--with-llvm-bootstrap` | 覆盖后端/MC 最全，但最慢 |
 
 **对「NDK 的编译器」来说，最值钱的其实是 aarch64 目标的语料**：前端与 target
@@ -252,6 +254,12 @@ cd /root/repo && scripts/deps-termux-chroot.sh --install
 
 # CDDA 语料（目标就是在这台设备上编 CDDA，这一档最对口）
 git clone --depth 1 -b 0.J https://github.com/CleverRaven/Cataclysm-DDA.git /root/Cataclysm-DDA
+# tiles 档要 SDL3 >= 3.4，bookworm 只有 3.2 —— 放源码，让 sdl3.sh 用插桩 clang 现编。
+# image/ttf 是 TILES=1 要的，mixer 是 SOUND=1 要的，四个都得有。
+git clone --depth 1 -b release-3.4.22 https://github.com/libsdl-org/SDL.git        /root/SDL
+git clone --depth 1 -b release-3.4.10 https://github.com/libsdl-org/SDL_image.git  /root/SDL_image
+git clone --depth 1 -b release-3.2.2  https://github.com/libsdl-org/SDL_ttf.git    /root/SDL_ttf
+git clone --depth 1 -b release-3.2.6  https://github.com/libsdl-org/SDL_mixer.git  /root/SDL_mixer
 # android 档要 NDK 的 sysroot（纯 target 库；NDK 里的 host 工具是 x86_64，用不上）
 scripts/fetch-ndk.sh
 
@@ -263,10 +271,17 @@ PROFILE_FROM=/path/to/round-1.profdata scripts/pgo.sh build
 ```
 
 手机上三档的可用性不一样：`curses` 直接能跑（`libncurses-dev` 在依赖里）；
-`tiles` 要 SDL3 ≥ 3.4，bookworm 没有，会自动跳过（增量只有几十个 SDL UI 的 TU，
-和 curses 档高度重叠，不值得为它编 SDL3）；`android` 只要 sysroot 就能跑，但 NDK
-里没有 `ncurses.h`，大部分 TU 编不过（PC 上实测只过 37 个），profile 贡献小 ——
-不过那是「用这个 NDK 编东西」唯一的直接样本，愿意多下 722MB 就留着。
+`tiles` 要 SDL3 ≥ 3.4（还有 SDL3_image / SDL3_ttf / SDL3_mixer），bookworm 一个都不带 ——
+有 `~/SDL` 源码时 `training/sdl3.sh` 会先用插桩 clang 把 host 版编出来装上，
+顺便把这几百个 C TU 记进语料；没有源码就自动跳过，不影响其他档。`android` 只要
+sysroot 就能跑，但 NDK 里没有 `ncurses.h`，大部分 TU 编不过（PC 上实测只过 37 个），
+profile 贡献小 —— 不过那是「用这个 NDK 编东西」唯一的直接样本，愿意多下 722MB 就留着。
+
+这里有个容易搞混的点：**编 SDL3 的收益不在「多编了几个 TU」，而在那条编译链本来
+就跑不掉**。tiles 要链接 SDL3，bookworm 又不给，只能自己编；既然一定要编，用插桩
+clang 编和用普通 clang 编的代价完全一样（PGO 记录的是 clang 进程，被编的代码不加
+任何 flag），不采白不采。aarch64 那份只编本体，因为 image/ttf 要交叉
+freetype/harfbuzz，代价不成比例；它的价值主要是把 `Target/AArch64` 也走一遍。
 
 `PROFILE_FROM` 会顶替 `WORK/profdata/round-N.profdata`，`--dry-run` 可先确认命令。
 

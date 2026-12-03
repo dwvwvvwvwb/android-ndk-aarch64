@@ -177,10 +177,11 @@ if [ "$CDDA" = 1 ]; then
     if pkg-config --atleast-version=3.4.0 sdl3 2>/dev/null; then
       ok "SDL3 $sdlv（tiles 版）"
     else
-      warn "SDL3 $sdlv 低于 3.4.0，tiles 档会被自动跳过（curses 档不受影响）"
+      warn "SDL3 $sdlv 低于 3.4.0，tiles 档要靠 ~/SDL 源码现编（没有就跳过）"
     fi
   else
-    warn "没有 SDL3，tiles 档会自动跳过。不用管，curses 档已经覆盖绝大部分代码"
+    warn "系统没有 SDL3 3.4+：放一份 SDL 源码到 ~/SDL（同级带 SDL_image/SDL_ttf），"
+    warn "  training/sdl3.sh 会自己编；不编也只是 tiles 档跳过，curses 档照常"
   fi
   command -v git >/dev/null 2>&1 && ok "git（建 worktree 用）" || no "git"
 fi
@@ -237,10 +238,14 @@ if [ "$MODE" = install ]; then
 
   if [ "$CDDA" = 1 ]; then
     $SUDO apt-get install -y --no-install-recommends libncurses-dev gettext || true
+    # 仓库里的 SDL3 够 3.4.0 就直接用；不够时 training/sdl3.sh 自己编，
+    # 这组是编 SDL3_image / SDL3_ttf 要的头文件。
+    $SUDO apt-get install -y --no-install-recommends \
+      libpng-dev libjpeg-dev libfreetype-dev libharfbuzz-dev >/dev/null 2>&1 || true
     # SDL3 只有部分发行版够 3.4.0；装不上就算了，tiles 档训练时会自动跳过
     $SUDO apt-get install -y --no-install-recommends libsdl3-dev libsdl3-ttf-dev \
       libsdl3-image-dev libsdl3-mixer-dev glslang-tools >/dev/null 2>&1 || {
-      warn "SDL3 开发包装不上（多半是仓库版本低于 3.4.0），tiles 档会被跳过"
+      warn "仓库的 SDL3 不够 3.4.0（tiles 档要靠 training/sdl3.sh 现编，需要 SDL 源码）"
     }
   fi
 

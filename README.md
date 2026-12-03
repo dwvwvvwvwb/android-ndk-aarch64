@@ -245,8 +245,9 @@ LLVM 自举打开、`VP_COUNTERS=8`。要改就设同名环境变量，显式设
 
 训练语料默认能跑多少跑多少：合成 C++（**`SYSROOT` 就绪时会额外以 aarch64 目标
 再编一遍，覆盖后端 —— 这才是 NDK 真正干活的地方**）、LLVM 自举（
-`LLVM_BOOTSTRAP=0` 可关）、`~/Cataclysm-DDA` 存在时的 CDDA 三档（缺 SDL3 或
-NDK 的档自动跳过，不失败）。想临时试小一点：
+`LLVM_BOOTSTRAP=0` 可关）、`~/Cataclysm-DDA` 存在时的 CDDA 三档、`~/SDL` 存在时
+的 SDL3（tiles 的前置，host + aarch64 各编一遍，缺源码或 NDK 的档自动跳过，
+不失败）。想临时试小一点：
 
 ```sh
 CDDA_SRC= CDDA_MODES=curses LLVM_BOOTSTRAP=0 scripts/pgo.sh round
@@ -302,6 +303,14 @@ git clone --depth 1 -b llvmorg-19.1.7 \
 git clone --depth 1 -b 0.J \
   https://github.com/CleverRaven/Cataclysm-DDA.git /root/Cataclysm-DDA
 
+# tiles 档要 SDL3 >= 3.4（bookworm 只有 3.2），放源码在这里让 pgo.sh 现编。
+# SDL_image / SDL_ttf / SDL_mixer 放在同级，sdl3.sh 会自动认：
+# tiles 要 image+ttf，SOUND=1 那半走 sdl3-mixer.pc，少一个都编不过。
+git clone --depth 1 -b release-3.4.22 https://github.com/libsdl-org/SDL.git       /root/SDL
+git clone --depth 1 -b release-3.4.10 https://github.com/libsdl-org/SDL_image.git /root/SDL_image
+git clone --depth 1 -b release-3.2.2  https://github.com/libsdl-org/SDL_ttf.git   /root/SDL_ttf
+git clone --depth 1 -b release-3.2.6  https://github.com/libsdl-org/SDL_mixer.git /root/SDL_mixer
+
 # android 档用官方 NDK 的 **sysroot**（纯 target 库，与宿主架构无关）。
 # NDK 里的 clang/make 是 x86_64 的，手机上跑不了也用不上——我们全程用自己的 clang。
 cd /root/repo && scripts/fetch-ndk.sh     # 722MB 下载，落到 /root/repo/ndk-r28b
@@ -326,12 +335,14 @@ PROFILE_FROM=/path/round-1.profdata scripts/pgo.sh build
 | 档 | 手机 chroot 里 | 说明 |
 | --- | --- | --- |
 | `curses` | **能跑** | `libncurses-dev` 已在依赖里；一千多个 TU，aarch64 原生 |
-| `tiles` | 看 SDL3 | 要 ≥3.4.0，Debian bookworm 没有。缺就自动跳过，不影响其他档 |
+| `tiles` | 有 SDL3 源码就跑 | 要 ≥3.4.0 + SDL3_image + SDL3_ttf + SDL3_mixer，bookworm 都没有。仓库里放一份 `~/SDL`（同级带另外三个）就会先用插桩 clang 编出来，顺带进语料；没有就自动跳过 |
 | `android` | **能跑** | 只要 NDK 的 sysroot；缺 `ncurses.h` 会导致大部分 TU 编不过（PC 上实测 37 个），profile 贡献小但那是「用 NDK 编东西」唯一直接样本 |
 
-`tiles` 想凑齐要在容器里自己编 SDL3 + SDL3_image（`-DSDL_X11=OFF` 之类，半小时到
-一小时）。增量只有几十个 SDL UI 的 TU，对着 clang 的热路径与 `curses` 档几乎重叠，
-可以不做。
+`tiles` 的这笔账要说清楚：**不是「为了多几十个 TU 去编 SDL3」**，而是 tiles 本来
+就要链接 SDL3、bookworm 又不给，只能自己编。既然一定要编，用插桩 clang 编和普通
+clang 编代价一样（PGO 记的是 clang 进程，被编的代码不加任何 flag），不采白不采。
+host 版实测四个库共 314 个 C TU、8 核一分钟内装完（28 MB），aarch64 那份只编本体。
+`training/sdl3.sh` 可以单独跑，`--dry-run` 看它要执行什么。
 
 手机上 `scripts/pgo.sh config` 会打印 `commit xxxxxxxx`，和 PC 上那份对一眼就知道
 源码是否一致。cernet 镜像我实测过 `llvmorg-19.1.7` 解析到 `cd708029e0b2`，与 GitHub
@@ -417,6 +428,7 @@ scripts/
 training/
   corpus.sh             默认训练语料（模板/STL/诊断密集的 C++）
   cdda.sh               CDDA 三档语料（curses / tiles / android 交叉）
+  sdl3.sh               SDL3 语料（tiles 的前置；host 带 image/ttf/mixer，aarch64 只编本体）
   llvm-bootstrap.sh     用插桩 clang 编一遍 LLVM 自身
   README.md             语料选择、时间与磁盘预算
 tests/
@@ -427,6 +439,7 @@ tests/
   bolt-smoke.sh         bolt.sh 的离线冒烟测试（假 llvm-bolt）
   termux-chroot-smoke.sh 环境判定的离线冒烟测试（非 Termux / 非 aarch64 / 无 rootfs）
   cdda-smoke.sh         cdda.sh 的离线冒烟测试（假 CDDA 树 + worktree）
+  sdl3-smoke.sh         sdl3.sh 的离线冒烟测试（假 SDL3 树，真编一个最小库）
   CMakeLists.txt        CMake 工具链冒烟测试
   ndk-build/            ndk-build 冒烟测试（Android.mk + Application.mk）
 docs/

@@ -36,6 +36,8 @@ jobs:
         run: bash tests/pgo-smoke.sh
       - name: CDDA 训练语料冒烟测试
         run: bash tests/cdda-smoke.sh
+      - name: SDL3 训练语料冒烟测试
+        run: bash tests/sdl3-smoke.sh
       - name: 合成语料（aarch64 目标）冒烟测试
         run: bash tests/corpus-smoke.sh
       - name: BOLT 冒烟测试

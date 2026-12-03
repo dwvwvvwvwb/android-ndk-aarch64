@@ -30,6 +30,12 @@
 #     curses  原生字符版（一千多个 TU，最有性价比）
 #     tiles   原生 SDL3 图形版（需要 SDL3 >= 3.4.0，缺就自动跳过）
 #     android NDK sysroot 交叉编 aarch64（没有 NDK 就跳过，不失败）
+#   SDL3               ~/SDL 存在且 tiles 档在跑时加：
+#     host    SDL3 + SDL3_image + SDL3_ttf + SDL3_mixer。tiles 本来就得自己编
+#             （bookworm 的版本不够），插桩 clang 编一遍顺便采 profile；
+#             SOUND=1 走的是 sdl3-mixer.pc，少了它 tiles 档照样编不过
+#     android 只编 SDL3 本体，覆盖 Target/AArch64（image/ttf 要交叉
+#             freetype/harfbuzz，代价不成比例）
 #
 # 通用选项: --dry-run 只打印命令不执行
 #
@@ -41,6 +47,8 @@
 #   LLVM_BOOTSTRAP=1               默认 1（置 0 关掉自举语料）
 #   CDDA_SRC=<CDDA 源码>           默认 ~/Cataclysm-DDA（不存在则不跑）
 #   CDDA_MODES=curses,tiles,android  默认三档，缺依赖的自动跳过
+#   SDL3_SRC=<SDL 源码>            默认 ~/SDL；tiles 档要用，存在就编进语料
+#   SDL3_LIBS=sdl3,sdl3_image,sdl3_ttf,sdl3_mixer  host 版编哪些（android 固定只编 sdl3）
 #   ANDROID_NDK_HOME=<NDK>         默认找 <仓库>/ndk-r28b，再找 ~/Android/Sdk/ndk
 #   HOST_CC=clang HOST_CXX=clang++ 训练阶段编译器，必须是 clang
 #   VP_COUNTERS=8                  value profile 每站点计数器数（6~8，置空关闭）
@@ -120,6 +128,16 @@ detect_ndk() {
   return 1
 }
 
+# SDL3 源码：CDDA 的 tiles 档要先有 SDL3 >= 3.4.0（bookworm 没有），
+# 有源码就顺手编进语料。同级目录下的 SDL_image / SDL_ttf 由 training/sdl3.sh 自己找。
+detect_sdl3() {
+  local c
+  for c in "$HOME/SDL" "$HOME/sdl3" "$HOME/SDL3" "$HOME/src/SDL"; do
+    if [ -f "$c/include/SDL3/SDL.h" ]; then echo "$c"; return 0; fi
+  done
+  return 1
+}
+
 # 工作目录：默认在仓库下，但也认 ~/pgo-work。很多人（包括本仓库的
 # 磁盘建议）会把 WORK 指到家目录或大分区，终端重开后忘了 export，脚本就
 # 跑到一个空目录里，然后报「一个 profdata 都没有」——数据其实在别处。
@@ -155,6 +173,10 @@ SYSROOT=${SYSROOT-$( [ -n "$MUSL_ROOT" ] && detect_sysroot_from "$MUSL_ROOT" || 
 GCC_TOOLCHAIN=${GCC_TOOLCHAIN-${MUSL_ROOT:-}}
 CDDA_SRC=${CDDA_SRC-$( [ -f "$HOME/Cataclysm-DDA/Makefile" ] && echo "$HOME/Cataclysm-DDA" || true )}
 CDDA_MODES=${CDDA_MODES-curses,tiles,android}
+# SDL3 源码：bookworm 的 SDL3 低于 3.4.0（CDDA tiles 要），有源码就用插桩 clang
+# 编一遍 —— 那一遍本来就逃不掉，编的时候顺手把 profile 也采了，边际成本为零。
+SDL3_SRC=${SDL3_SRC-$(detect_sdl3 || true)}
+SDL3_LIBS=${SDL3_LIBS-sdl3,sdl3_image,sdl3_ttf,sdl3_mixer}
 ANDROID_NDK_HOME=${ANDROID_NDK_HOME-$(detect_ndk || true)}
 LLVM_BOOTSTRAP=${LLVM_BOOTSTRAP-1}
 
@@ -179,6 +201,7 @@ WORK=${WORK-$(detect_work)}
 JOBS=${JOBS:-$(nproc 2>/dev/null || echo 4)}
 TRAIN=${TRAIN:-$ROOT/training/corpus.sh}
 CDDA_SH=${CDDA_SH:-$ROOT/training/cdda.sh}
+SDL3_SH=${SDL3_SH:-$ROOT/training/sdl3.sh}
 BOOTSTRAP_SH=${BOOTSTRAP_SH:-$ROOT/training/llvm-bootstrap.sh}
 HOST_CC=${HOST_CC:-clang}
 HOST_CXX=${HOST_CXX:-clang++}
@@ -307,6 +330,11 @@ preflight_train() {  # $1=0 跳过插桩探针（append 只复用已有 clang，
     CDDA_SRC=$(cd "$CDDA_SRC" 2>/dev/null && pwd) || die "CDDA_SRC 不存在"
     [ -f "$CDDA_SRC/Makefile" ] || die "$CDDA_SRC 下没有 Makefile，不是 CDDA 源码树"
     [ -f "$CDDA_SH" ] || die "找不到 $CDDA_SH"
+  fi
+  if [ -n "$SDL3_SRC" ]; then
+    SDL3_SRC=$(cd "$SDL3_SRC" 2>/dev/null && pwd) || die "SDL3_SRC 不存在"
+    [ -f "$SDL3_SRC/include/SDL3/SDL.h" ] || die "$SDL3_SRC 下没有 include/SDL3/SDL.h，不像 SDL3 源码"
+    [ -f "$SDL3_SH" ] || die "找不到 $SDL3_SH"
   fi
 }
 
@@ -451,11 +479,34 @@ run_workloads() {
     ) 2>&1 | tee "$WORK/logs/bootstrap-r$r.log" \
       || die "第 $r 轮的 LLVM 自举训练失败（日志 $WORK/logs/bootstrap-r$r.log）"
   fi
+  # SDL3 只有 CDDA 的 tiles 档要用，但它本身那两百多个 C TU 也算语料。
+  local want_sdl3=0
+  if [ -n "$CDDA_SRC" ]; then
+    case ",$CDDA_MODES," in *,tiles,*) want_sdl3=1 ;; esac
+  fi
+  if [ "$want_sdl3" = 1 ] && [ -n "$SDL3_SRC" ] && [ -f "$SDL3_SH" ]; then
+    (
+      export PATH="$b/bin:$PATH" JOBS LLVM_PROFILE_FILE="$pf"
+      export CLANG="$b/bin/clang" CLANGXX="$b/bin/clang++"
+      export SDL3_OUT="$WORK/sdl3-r$r" SDL3_PREFIX="$WORK/sdl3-r$r/prefix"
+      bash "$SDL3_SH" --src "$SDL3_SRC" --libs "$SDL3_LIBS" --jobs "$JOBS"
+      # aarch64 交叉那遍：覆盖 Target/AArch64 与 Android target 路径。
+      # image/ttf 交叉要 freetype/harfbuzz，代价不成比例，只编本体。
+      if [ -n "$ANDROID_NDK_HOME" ]; then
+        bash "$SDL3_SH" --src "$SDL3_SRC" --target android --ndk "$ANDROID_NDK_HOME" \
+          --libs sdl3 --jobs "$JOBS" \
+          --out "$WORK/sdl3-arm-r$r" --prefix "$WORK/sdl3-arm-r$r/prefix"
+      fi
+    ) 2>&1 | tee "$WORK/logs/sdl3-r$r.log" \
+      || warn "第 $r 轮的 SDL3 没编过（日志 $WORK/logs/sdl3-r$r.log），CDDA tiles 会跳过，其余照常"
+  fi
   if [ -n "$CDDA_SRC" ]; then
     (
       export PATH="$b/bin:$PATH" JOBS
       export CLANG="$b/bin/clang" CLANGXX="$b/bin/clang++"
       export LLVM_PROFILE_FILE="$pf" CDDA_OUT="$WORK/cdda-r$r"
+      [ -d "$WORK/sdl3-r$r/prefix/lib/pkgconfig" ] \
+        && export SDL3_PREFIX="$WORK/sdl3-r$r/prefix"
       bash "$CDDA_SH" --src "$CDDA_SRC" --modes "$CDDA_MODES" --jobs "$JOBS"
     ) 2>&1 | tee "$WORK/logs/cdda-r$r.log" \
       || die "第 $r 轮的 CDDA 训练失败（日志 $WORK/logs/cdda-r$r.log，各档日志在 $WORK/cdda-r$r/）"
@@ -466,6 +517,9 @@ train_run() {  # $1=轮次（第 2 轮起复用同一份插桩 clang，只多跑
   local r=$1 b=$WORK/train-build-r1
   local what="$TRAIN"
   [ -n "$CDDA_SRC" ] && what="$what + CDDA:$CDDA_MODES"
+  if [ -n "$SDL3_SRC" ] && [ -n "$CDDA_SRC" ]; then
+    case ",$CDDA_MODES," in *,tiles,*) what="$what（含 SDL3）" ;; esac
+  fi
   [ "$LLVM_BOOTSTRAP" = 1 ] && what="$what + LLVM自举"
   say "第 $r 轮：跑训练（$what）"
   if stamped "train-run-r$1"; then echo "  已完成，跳过"; return; fi
@@ -473,6 +527,11 @@ train_run() {  # $1=轮次（第 2 轮起复用同一份插桩 clang，只多跑
     echo "  \$ LLVM_PROFILE_FILE=$b/profiles/%m.profraw PATH=$b/bin:\$PATH bash $TRAIN"
     [ "$LLVM_BOOTSTRAP" = 1 ] && \
       echo "  \$ ... bash $BOOTSTRAP_SH（构建目录 $WORK/bootstrap-r$r，后端 $(train_targets)）"
+    if [ -n "$SDL3_SRC" ]; then
+      case ",$CDDA_MODES," in
+        *,tiles,*) echo "  \$ ... bash $SDL3_SH --src $SDL3_SRC --libs $SDL3_LIBS --out $WORK/sdl3-r$r" ;;
+      esac
+    fi
     [ -n "$CDDA_SRC" ] && echo "  \$ ... bash $CDDA_SH --src $CDDA_SRC --modes $CDDA_MODES --out $WORK/cdda-r$r"
     echo "  （训练产物写到 $b/profiles/）"
     mark "train-run-r$1"; return
@@ -648,10 +707,11 @@ config() {
   printf 'LLVM 自举     %s\n' "$([ "$LLVM_BOOTSTRAP" = 1 ] && echo 开 || echo 关)"
   printf 'CDDA 源码     %s\n' "${CDDA_SRC:-（没找到，只跑合成语料）}"
   printf 'CDDA 档       %s\n' "$CDDA_MODES"
+  printf 'SDL3 源码     %s\n' "${SDL3_SRC:-（没找到；tiles 档会因 SDL3 低于 3.4.0 跳过）}"
   printf 'NDK           %s\n' "${ANDROID_NDK_HOME:-（没找到，android 档会跳过）}"
   echo
   # 目录/文件级的硬校验；找不到时只提示，不在这里退出（preflight 会给出更准确的话）
-  for f in "$LLVM_SRC" "$SYSROOT" "$GCC_TOOLCHAIN" "$CDDA_SRC" "$ANDROID_NDK_HOME"; do
+  for f in "$LLVM_SRC" "$SYSROOT" "$GCC_TOOLCHAIN" "$CDDA_SRC" "$SDL3_SRC" "$ANDROID_NDK_HOME"; do
     [ -n "$f" ] && [ ! -e "$f" ] && printf '  ! 不存在: %s\n' "$f"
   done
   return 0
@@ -670,7 +730,7 @@ status() {
     printf '  profile: %-30s %s\n' "$(basename "$f")" "$(du -h "$f" | cut -f1)"
   done
   local d sz total=0
-  for d in "$WORK"/train-build-* "$WORK"/build-cross "$WORK"/llvm-install-pgo "$WORK"/cdda-r* "$WORK"/bootstrap-r*; do
+  for d in "$WORK"/train-build-* "$WORK"/build-cross "$WORK"/llvm-install-pgo "$WORK"/sdl3-r* "$WORK"/sdl3-arm-r* "$WORK"/cdda-r* "$WORK"/bootstrap-r*; do
     [ -d "$d" ] || continue
     sz=$(du -sm "$d" 2>/dev/null | cut -f1)
     total=$((total + sz))
@@ -690,7 +750,7 @@ status() {
 prune() {
   [ -d "$WORK" ] || die "工作目录不存在: $WORK"
   local d sz total=0 sub
-  for d in "$WORK"/train-build-* "$WORK"/build-cross "$WORK"/cdda-r* "$WORK"/bootstrap-r*; do
+  for d in "$WORK"/train-build-* "$WORK"/build-cross "$WORK"/sdl3-r* "$WORK"/sdl3-arm-r* "$WORK"/cdda-r* "$WORK"/bootstrap-r*; do
     [ -d "$d" ] || continue
     sz=$(du -sm "$d" 2>/dev/null | cut -f1)
     echo "  删除 $(basename "$d")（${sz}MB）"

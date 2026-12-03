@@ -108,11 +108,12 @@ install_deps() {
     apt-get update -qq || true
   fi
 
-  echo "== 安装（约 1.5–2 GB）"
+  echo "== 安装（约 1.6–2.2 GB）"
   apt-get install -y -qq \
     clang-19 lld-19 llvm-19 clang-tools-19 libclang-rt-19-dev \
     cmake ninja-build git python3 build-essential pkg-config \
     zlib1g-dev libzstd-dev libxml2-dev libedit-dev libncurses-dev \
+    libpng-dev libjpeg-dev libfreetype-dev libharfbuzz-dev \
     curl xz-utils file ccache || die "apt-get install 失败，看上面的输出"
 
   echo "== 校验"

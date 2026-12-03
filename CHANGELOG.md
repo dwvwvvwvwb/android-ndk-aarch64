@@ -1,5 +1,26 @@
 # 变更记录
 
+## 2026-12-04（SDL3 进训练语料）
+
+上一版说「tiles 不值得为它编 SDL3」，那笔账算错了：`tiles` 本来就要链接
+SDL3 ≥ 3.4.0，bookworm 没有，这遍编译跑不掉；既然跑不掉，用插桩 clang 编和
+普通 clang 编代价完全一样，profile 不采白不采。
+
+- 新增 `training/sdl3.sh`：host 编 SDL3 + SDL3_image + SDL3_ttf + SDL3_mixer，
+  aarch64 只编本体（image/ttf 交叉要 freetype/harfbuzz，不值）
+- 第一版漏了 SDL3_mixer：CDDA 的 tiles 档是 `TILES=1 SOUND=1`，SOUND 那半走
+  `sdl3-mixer.pc`，少了它 tiles 照样编不过。mixer 自带 stb_vorbis/dr_flac/
+  dr_mp3/timidity，不额外依赖 mpg123/fluidsynth/wavpack
+- 只开 dummy 后端（`SDL_UNIX_CONSOLE_BUILD=ON` + 关 X11/Wayland/ALSA），
+  训练只编不跑，不需要任何图形头文件
+- `pgo.sh` 在 `CDDA_MODES` 含 tiles 且探测到 `~/SDL` 时自动调用，profile 与其他
+  语料共用同一个 `LLVM_PROFILE_FILE`；`SDL3_SRC` / `SDL3_LIBS` 可覆盖
+- `cdda.sh` 接受 `SDL3_PREFIX`，把自编的 `.pc` 塞进 `PKG_CONFIG_PATH`
+- 实测：host 四个库共 314 个 C TU，8 核一分钟内，磁盘 28 MB
+- 新增 `tests/sdl3-smoke.sh`（26 项），CI 加一个套件
+- 修正 README / `docs/pgo-bolt.md` 里「几十个 SDL UI 的 TU」的错误论述
+  —— 那是 CDDA 里调 SDL 的文件数，不是 SDL3 本身的 TU 数
+
 ## 2026-12-04（手机训练补齐 CDDA 与 android 档）
 
 上一版只说「容器里没有 CDDA，默认不跑」，但本项目的目标就是在 aarch64 设备上
