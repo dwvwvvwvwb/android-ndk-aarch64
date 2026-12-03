@@ -1,5 +1,18 @@
 # 变更记录
 
+## 2026-12-04（国内网络：Debian 源、LLVM 源可换）
+
+容器内装 clang-19 要加 apt.llvm.org，国内拉不动；Debian 12 的源还是 deb822 格式
+（`/etc/apt/sources.list.d/debian.sources`），改 `/etc/apt/sources.list` 无效。
+
+- `DEBIAN_MIRROR=<url>`：apt update 前替换 `deb.debian.org` / `security.debian.org`，
+  deb822 文件和传统 list 都处理
+- `LLVM_APT` / `LLVM_APT_KEY`：clang-19 的源根与 key（镜像站一般只镜像包不镜像 key，
+  所以默认 key 仍取官方）
+- README 补了 Termux 换源、pip 换源、Docker Hub 镜像（`-n debian` 保名字）、
+  容器内换源的完整序列；实测 cernet 的 `termux/apt`、`pypi/web/simple`、
+  `debian`、`llvm-apt/<codename>` 四条路径可用
+
 ## 2026-12-03（`pkg install chroot-distro` 并不存在）
 
 - 官方 main 仓库无此包（对照 `proot-distro` 正常），`termux-root-packages` 的

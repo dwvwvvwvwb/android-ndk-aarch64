@@ -33,6 +33,9 @@
 #   CD_NAME=debian      容器名（list / login 用）
 #   CD_IMAGE=$CD_NAME   install 用的镜像名；pip 版认 docker 语法，可写 debian:12
 #   ROOTFS=<目录>       proot-distro 的 rootfs 路径
+#   DEBIAN_MIRROR=<url> 容器内换 Debian 源，如 https://mirrors.cernet.edu.cn
+#   LLVM_APT=<url>      clang-19 的 apt 源根（默认 https://apt.llvm.org）
+#   LLVM_APT_KEY=<url>  该源的签名 key（默认官方，镜像站通常不镜像 key）
 #   MUSL_DIR=<目录>     musl 工具链位置，默认 ~/toolchains/aarch64-linux-musl-cross
 set -euo pipefail
 
@@ -42,6 +45,10 @@ MODE=check
 WITH_BOLT=0
 CD_NAME=${CD_NAME:-debian}
 CD_IMAGE=${CD_IMAGE:-$CD_NAME}
+# 国内网络：DEBIAN_MIRROR 换 Debian 源，LLVM_APT 换 clang-19 的源（key 仍从官方拿）
+DEBIAN_MIRROR=${DEBIAN_MIRROR:-}
+LLVM_APT=${LLVM_APT:-https://apt.llvm.org}
+LLVM_APT_KEY=${LLVM_APT_KEY:-https://apt.llvm.org/llvm-snapshot.gpg.key}
 ROOTFS=${ROOTFS:-${PREFIX:-}/var/lib/proot-distro/installed-rootfs/debian}
 # 只为了让冒烟测试能模拟「既不是 Termux 也不是 Debian」
 DEB_FILE=${DEB_FILE:-/etc/debian_version}
@@ -75,17 +82,28 @@ install_deps() {
   _no() { printf '  [缺]   %s\n' "$*"; miss=$((miss + 1)); }
 
   echo "== apt"
-  apt-get update -qq || die "apt-get update 失败（网络？镜像源？）"
+  # 国内网络：DEBIAN_MIRROR=https://mirrors.cernet.edu.cn 会在 update 前把
+  # deb.debian.org / security.debian.org 换掉（deb822 的 debian.sources 也认）。
+  if [ -n "${DEBIAN_MIRROR:-}" ]; then
+    local f
+    for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.sources /etc/apt/sources.list.d/*.list; do
+      [ -f "$f" ] || continue
+      sed -i -e "s#http://deb.debian.org/debian-security#${DEBIAN_MIRROR%/}/debian-security#g" \
+             -e "s#http://deb.debian.org/debian#${DEBIAN_MIRROR%/}/debian#g" "$f"
+    done
+    echo "  Debian 源已换成 $DEBIAN_MIRROR"
+  fi
+  apt-get update -qq || die "apt-get update 失败（网络？镜像源？国内可设 DEBIAN_MIRROR）"
 
   # Debian 12 bookworm 仓库里没有 clang-19（13/trixie 才自带），没有就加 apt.llvm.org
   if ! apt-cache show clang-19 >/dev/null 2>&1; then
     . /etc/os-release
     cn=${VERSION_CODENAME:-bookworm}
-    echo "  仓库里没有 clang-19，添加 apt.llvm.org（$cn）"
+    echo "  仓库里没有 clang-19，添加 LLVM 源（$LLVM_APT/$cn）"
     apt-get install -y -qq wget gnupg ca-certificates >/dev/null
-    wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key |
+    wget -qO- "$LLVM_APT_KEY" |
       gpg --dearmor -o /usr/share/keyrings/llvm.gpg
-    echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] http://apt.llvm.org/$cn/ llvm-toolchain-$cn-19 main" \
+    echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] $LLVM_APT/$cn/ llvm-toolchain-$cn-19 main" \
       > /etc/apt/sources.list.d/llvm19.list
     apt-get update -qq || true
   fi

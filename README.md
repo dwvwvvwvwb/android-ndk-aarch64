@@ -256,19 +256,43 @@ PGO 峰值：只编 LLVM 约 30~45GB，加全语料 80~100GB。构建目录默�
 插桩 clang 本身就是 aarch64 二进制，哈希全部对上：
 
 ```sh
-# Termux（root）里：建容器（优先 chroot-distro，没有才用 proot-distro 下 rootfs）
-scripts/deps-termux-chroot.sh --install
-scripts/deps-termux-chroot.sh --enter     # 进 Debian，默认 root
+# ---- Termux 里（root）----
+# 1) 换源（可选，国内）
+sed -i 's@^\(deb.*stable main\)$@#\1\ndeb https://mirrors.cernet.edu.cn/termux/apt/termux-main stable main@' \
+  $PREFIX/etc/apt/sources.list
+pkg update -y && pkg upgrade -y
+pkg install -y python mount-utils git
 
-# 容器里（Debian）：装依赖、拿仓库、跑训练
+# 2) 装 chroot-distro（pip 版，不是 Magisk 模块）
+pip config set global.index-url https://mirrors.cernet.edu.cn/pypi/web/simple
+pip install chroot-distro --break-system-packages
+
+# 3) 建容器。默认会从 Docker Hub 拉，国内基本拉不动，用镜像站 + -n 指定容器名
+chroot-distro install -n debian docker.m.daocloud.io/library/debian:12
+
+# ---- 进容器，之后都在 Debian 里 ----
+chroot-distro login debian
 apt update && apt install -y git
 git clone <本仓库地址> /root/repo
-cd /root/repo && scripts/deps-termux-chroot.sh --install   # 在 Debian 里只装依赖
+cd /root/repo
+
+# 装依赖；国内用 DEBIAN_MIRROR / LLVM_APT 换源（clang-19 走 apt.llvm.org，
+# 国内很慢，cernet 有 llvm-apt 镜像）
+DEBIAN_MIRROR=https://mirrors.cernet.edu.cn \
+LLVM_APT=https://mirrors.cernet.edu.cn/llvm-apt \
+  scripts/deps-termux-chroot.sh --install
+
+JOBS=4 scripts/pgo.sh config
 JOBS=4 scripts/pgo.sh round               # 一晚到一天，中断可续
 
-# 回 PC
+# ---- 回 PC ----
 PROFILE_FROM=/path/round-1.profdata scripts/pgo.sh build
 ```
+
+`chroot-distro install` 的镜像可以换：`docker.1ms.run`、`dockerproxy.net` 等
+（`-n debian` 保证容器名还是 `debian`，后面 `login debian` 不用改）。容器内
+Debian 12 的源是 **deb822 格式**（`/etc/apt/sources.list.d/debian.sources`），
+改 `/etc/apt/sources.list` 不起作用——`DEBIAN_MIRROR` 两处都处理了。
 
 脚本靠「有没有 `$PREFIX`」判断自己在 Termux 还是已经在 Debian 里：前者只管建容器
 和进去，后者只管装依赖。优先用 `chroot-distro`（走内核 chroot，原生速度）；没有才
