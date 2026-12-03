@@ -249,11 +249,24 @@ scripts/deps-termux-chroot.sh --enter
 # 1) 容器里（Debian）：装依赖 + 拿仓库 + 训练（别用 Termux 原生 clang，triple 是 bionic）
 apt update && apt install -y git && git clone <仓库> /root/repo
 cd /root/repo && scripts/deps-termux-chroot.sh --install
+
+# CDDA 语料（目标就是在这台设备上编 CDDA，这一档最对口）
+git clone --depth 1 -b 0.J https://github.com/CleverRaven/Cataclysm-DDA.git /root/Cataclysm-DDA
+# android 档要 NDK 的 sysroot（纯 target 库；NDK 里的 host 工具是 x86_64，用不上）
+scripts/fetch-ndk.sh
+
+JOBS=4 scripts/pgo.sh config           # CDDA_SRC / ANDROID_NDK_HOME 应自动认出来
 JOBS=4 scripts/pgo.sh round            # 产 pgo-work/profdata/round-1.profdata
 
 # 2) 拷回 PC，直接拿来构建
 PROFILE_FROM=/path/to/round-1.profdata scripts/pgo.sh build
 ```
+
+手机上三档的可用性不一样：`curses` 直接能跑（`libncurses-dev` 在依赖里）；
+`tiles` 要 SDL3 ≥ 3.4，bookworm 没有，会自动跳过（增量只有几十个 SDL UI 的 TU，
+和 curses 档高度重叠，不值得为它编 SDL3）；`android` 只要 sysroot 就能跑，但 NDK
+里没有 `ncurses.h`，大部分 TU 编不过（PC 上实测只过 37 个），profile 贡献小 ——
+不过那是「用这个 NDK 编东西」唯一的直接样本，愿意多下 722MB 就留着。
 
 `PROFILE_FROM` 会顶替 `WORK/profdata/round-N.profdata`，`--dry-run` 可先确认命令。
 

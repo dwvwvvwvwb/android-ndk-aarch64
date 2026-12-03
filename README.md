@@ -297,6 +297,15 @@ git clone <本仓库地址> /root/repo
 git clone --depth 1 -b llvmorg-19.1.7 \
   https://mirrors.cernet.edu.cn/llvm-project.git /root/llvm-project
 
+# CDDA 语料：目标就是在 aarch64 上编 CDDA，这一档最对口。
+# pgo.sh 自动认 ~/Cataclysm-DDA（容器里就是 /root/Cataclysm-DDA）。
+git clone --depth 1 -b 0.J \
+  https://github.com/CleverRaven/Cataclysm-DDA.git /root/Cataclysm-DDA
+
+# android 档用官方 NDK 的 **sysroot**（纯 target 库，与宿主架构无关）。
+# NDK 里的 clang/make 是 x86_64 的，手机上跑不了也用不上——我们全程用自己的 clang。
+cd /root/repo && scripts/fetch-ndk.sh     # 722MB 下载，落到 /root/repo/ndk-r28b
+
 cd /root/repo
 
 # 装依赖；国内用 DEBIAN_MIRROR / LLVM_APT 换源（clang-19 走 apt.llvm.org，
@@ -305,12 +314,24 @@ DEBIAN_MIRROR=https://mirrors.cernet.edu.cn \
 LLVM_APT=https://mirrors.cernet.edu.cn/llvm-apt \
   scripts/deps-termux-chroot.sh --install
 
-JOBS=4 scripts/pgo.sh config
+JOBS=4 scripts/pgo.sh config              # 确认 CDDA_SRC / ANDROID_NDK_HOME 都认出来了
 JOBS=4 scripts/pgo.sh round               # 一晚到一天，中断可续
 
 # ---- 回 PC ----
 PROFILE_FROM=/path/round-1.profdata scripts/pgo.sh build
 ```
+
+手机上三档的真实情况：
+
+| 档 | 手机 chroot 里 | 说明 |
+| --- | --- | --- |
+| `curses` | **能跑** | `libncurses-dev` 已在依赖里；一千多个 TU，aarch64 原生 |
+| `tiles` | 看 SDL3 | 要 ≥3.4.0，Debian bookworm 没有。缺就自动跳过，不影响其他档 |
+| `android` | **能跑** | 只要 NDK 的 sysroot；缺 `ncurses.h` 会导致大部分 TU 编不过（PC 上实测 37 个），profile 贡献小但那是「用 NDK 编东西」唯一直接样本 |
+
+`tiles` 想凑齐要在容器里自己编 SDL3 + SDL3_image（`-DSDL_X11=OFF` 之类，半小时到
+一小时）。增量只有几十个 SDL UI 的 TU，对着 clang 的热路径与 `curses` 档几乎重叠，
+可以不做。
 
 手机上 `scripts/pgo.sh config` 会打印 `commit xxxxxxxx`，和 PC 上那份对一眼就知道
 源码是否一致。cernet 镜像我实测过 `llvmorg-19.1.7` 解析到 `cd708029e0b2`，与 GitHub
@@ -344,7 +365,8 @@ Debian 12 的源是 **deb822 格式**（`/etc/apt/sources.list.d/debian.sources`
 装不了发行版，也换不了 glibc/musl，跟 chroot-distro 不是一回事。
 
 前置三条缺一不可：同一份 llvm-project commit、同版本 clang、同一套 sysroot 与
-`OPT_FLAGS`/`TARGETS`。手机侧注意散热、`JOBS` 压到 4、留 20GB 空间。
+`OPT_FLAGS`/`TARGETS`。手机侧注意散热、`JOBS` 压到 4、留 **35 GB** 空间
+（stage-1 构建目录 10–20 GB + NDK 解包 2.5 GB + CDDA + profile）。
 
 ### BOLT（可选，先探再做）
 

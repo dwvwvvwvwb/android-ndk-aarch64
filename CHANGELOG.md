@@ -1,5 +1,17 @@
 # 变更记录
 
+## 2026-12-04（手机训练补齐 CDDA 与 android 档）
+
+上一版只说「容器里没有 CDDA，默认不跑」，但本项目的目标就是在 aarch64 设备上
+构建 CDDA，这一档不能省。
+
+- README 手机段补 `git clone -b 0.J` 到 `/root/Cataclysm-DDA`，`pgo.sh` 自动认领
+- android 档不需要 NDK 的 host 工具（clang/make 是 x86_64，手机跑不了），
+  只要 `scripts/fetch-ndk.sh` 下来的 sysroot；`pgo.sh` 会认 `<仓库>/ndk-r28b`
+- 三档在手机上的可用性列表：curses 能跑、tiles 要 SDL3≥3.4（缺则跳过）、
+  android 能跑但 NDK 无 ncurses 只能过少数 TU
+- 容量提示从 20 GB 提到 35 GB（stage-1 + NDK 解包 + CDDA + profile）
+
 ## 2026-12-04（最终构建默认 ThinLTO）
 
 官方 `clang --version` 的 `+lto` 是「这个 clang 自身用 LTO 编的」，对应上游
