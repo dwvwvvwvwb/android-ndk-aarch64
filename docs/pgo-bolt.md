@@ -3,7 +3,8 @@
 现状是没有 PGO/BOLT 的自编 clang，比官方 NDK 里的 clang 慢约 25%（体感数字，
 测法见文末）。官方那 25% 主要来自 PGO + BOLT + `-mcpu` 调优，不是代码差异。
 
-结论先说：**PGO 值得做，而且全程不需要手机；BOLT 暂时别做。**
+结论先说：**PGO 值得做，纯 x86_64 PC 上就能跑完整条链**（跨架构会有部分函数拿不到
+profile，量级见下）；BOLT 暂时别做。要 100% 匹配得在 aarch64 设备上训练一次。
 
 ## 一条硬约束：只能由 clang 编译
 
@@ -20,11 +21,26 @@
 - 宿主 `llvm-tblgen` / `clang-tblgen`（tablegen 必须在宿主跑）；
 - `lld`（`-fuse-ld=lld`，比 GNU ld 省事）。
 
-## 为什么不需要手机
+## 关于手机：能用，但有代价
 
 profile 是在 **IR 层**按「函数名 + CFG 哈希」记的，与机器码地址无关，所以
-**x86_64 上采的 clang profile 可以直接用于 aarch64 的构建**；匹配不上的函数回退到
-静态启发式，不影响可用性。
+**x86_64 上采的 clang profile 可以直接用于 aarch64 的构建**，匹配不上的函数回退到
+静态启发式，不影响可用性。日常在 PC 上跑完整条链是成立的。
+
+**但「能匹配」不等于「全都匹配」。** 实测（LLVM 19.x，`-O3`，1600/4003 个 TU 时）：
+
+| | |
+| --- | --- |
+| `hash mismatch` 警告 | 1917 条 / 415 个文件 |
+| 丢掉的总执行计数 | 1.04e12 |
+| 丢得最多的文件 | `SemaDeclCXX` 71、`SemaExpr` 61、`SLPVectorizer` 57、`ScalarEvolution` 55、`SemaOverload` 50 |
+
+也就是说，丢的恰好是 clang 最热的前端和中端。原因是前端 IR 天生不同：aarch64 的
+`char` 无符号、`long double` 是 128 位、`__aarch64__` 分支、libstdc++ 版本也不同。
+这类函数拿不到 profile，等于「最该被优化的那部分退化成无 PGO」。
+
+想要归零，只有让**插桩 clang 本身也按 aarch64 编**——它就必须在 aarch64 上跑。
+见下面「跨机训练」。
 
 于是整条链都在 PC 上，而且只有**两阶段**：
 
@@ -189,10 +205,53 @@ profile 按「函数名 + CFG 哈希」匹配，哈希是**优化后的 IR**算�
 2. **源码或编译宏变了**（改 commit、`LLVM_ENABLE_ASSERTIONS` 切换）。插桩产物
    和 final 构建必须来自同一份源码、同一套宏。
 
-即便两边完全一致，**跨架构**（x86_64 训练 → aarch64 构建）仍会有一小部分不匹配：
-`-O3` 的循环向量化是 target-aware 的，`TTI` 不同，CFG 就会不同。这类残留属正常，
-量级远小于优化级别错位。不想看警告可以 `-mllvm -no-pgo-warn-mismatch`，但那是
-把问题盖住，不建议默认开。
+即便两边完全一致，**跨架构**（x86_64 训练 → aarch64 构建）的不匹配也消不掉，
+而且不是「一小部分」。哈希是在 `buildModuleSimplificationPipeline` 里、主内联**之前**
+算的（`PGOInstrumentationGen` 紧跟 EarlyFPM），比的是前端 lowering + 早期简化后的
+CFG，所以 `-O2`/`-O3` 的差别在这里几乎为零——统一 `OPT_FLAGS` 减少的只是
+「确实因优化级别而变」的那部分，架构差异一分不少。
+
+2026-12 实测（LLVM 19.x，`OPT_FLAGS=-O3 -DNDEBUG`，1600/4003 TU）：
+
+- 1917 条警告，涉及 415 个文件；
+- 丢掉的总计数 1.04e12；
+- top 名单全是热代码：`SemaDeclCXX`(71)、`SemaExpr`(61)、`SLPVectorizer`(57)、
+  `ScalarEvolution`(55)、`SemaOverload`(50)、`SemaDecl`(45)、`ASTReader`(38)。
+
+能降的只有一类：`up to 0 count discarded`（训练里根本没执行过），纯噪音。判断
+「有没有真丢东西」看这两条：
+
+```sh
+grep -c "hash mismatch" pgo-work/logs/final-build.log
+grep "hash mismatch" pgo-work/logs/final-build.log | grep -vc "up to 0 count"
+```
+
+## 跨机训练：让哈希真正对上
+
+要归零，唯一的办法是**插桩 clang 自己也是 aarch64 二进制**，在 aarch64 上编、在
+aarch64 上跑。这时 stage-1、训练、最终构建三者同架构同工具链，哈希自然一致，
+顺带还能去掉「为了能在 x86 上编东西而多训的 X86 后端」那份废数据。
+
+代价是一台 aarch64 设备（手机 / 开发板 / 服务器都行）跑一次 `round`：stage-1 编
+4000 个 TU 在手机上约 6–8 小时，加上自举和 CDDA 大概一天。profile 只依赖源码和
+flag，做完一次可以一直复用。
+
+流程：
+
+```sh
+# 1) aarch64 设备上（root + chroot Debian，别用 Termux 原生：triple 是 bionic）
+scripts/pgo.sh round            # 产 pgo-work/profdata/round-1.profdata
+
+# 2) 拷回 PC，直接拿来构建
+PROFILE_FROM=/path/to/round-1.profdata scripts/pgo.sh build
+```
+
+`PROFILE_FROM` 会顶替 `WORK/profdata/round-N.profdata`，`--dry-run` 可先确认命令。
+
+前置条件三条，缺一条就白跑：**同一份 llvm-project commit**、**同版本 clang**、
+**同一套 sysroot 与 `OPT_FLAGS`/`TARGETS`**。出发前把
+`pgo-work/train-build-r1/CMakeCache.txt` 一起带回 PC，`build` 会拿它对账优化级别。
+
 
 ## BOLT：暂时不做
 

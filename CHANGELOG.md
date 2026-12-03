@@ -1,5 +1,20 @@
 # 变更记录
 
+## 2026-12-03（跨架构 profile 的真实代价 + `PROFILE_FROM`）
+
+实测把 hash mismatch 的账算清了：1600/4003 个 TU 时 1917 条警告、415 个文件、
+丢掉 1.04e12 次计数，丢得最多的全是热代码（`SemaDeclCXX` 71、`SemaExpr` 61、
+`SLPVectorizer` 57、`ScalarEvolution` 55）。原因是前端 IR 天生不同（`char` 符号性、
+`long double`、`__aarch64__` 分支、libstdc++ 版本），不是优化级别 ——
+哈希在 `buildModuleSimplificationPipeline` 里、主内联之前算，`-O2`/`-O3` 那段几乎没差。
+
+- 新增 `PROFILE_FROM=<profdata>`：`build` 直接吃外部 profile，顶替
+  `WORK/profdata/round-N.profdata`，路径自动转绝对（cmake 会按构建目录解析相对路径）。
+- `docs/pgo-bolt.md`：把「x86 采的 profile 能跨架构用」改成有数据的说明，
+  新增「跨机训练」一节（aarch64 上跑 `round`，拷回来 `build`），列出三条前置：
+  同一 commit、同版本 clang、同一套 sysroot 与 `OPT_FLAGS`。
+
+
 ## 2026-12-03（WORK 丢失的那次「profdata 一个都没有」）
 
 - 关掉终端重开后 `WORK` 回落到 `$ROOT/pgo-work`，而训练产物在

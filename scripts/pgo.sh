@@ -2,10 +2,11 @@
 #
 # PGO：把「插桩编译 → 跑训练 → 合并 profile → 带 profile 重编」做成可续跑的一串步骤。
 #
-# 全程在 x86_64 PC 上跑，不需要手机：
+# 默认全程在 x86_64 PC 上跑：
 #   训练阶段用 x86_64 的 clang（跑得快），最终阶段用宿主的 clang 交叉到 aarch64。
-#   profile 在 IR 层按函数名 + CFG 哈希匹配，可以跨架构复用，所以 x86 上采的
-#   profile 能直接喂给 aarch64 的构建。
+#   profile 在 IR 层按函数名 + CFG 哈希匹配，但跨架构时前端 IR 本身就不同，
+#   热的 Sema/SCEV 一类函数会整份丢计数。要完全匹配得在 aarch64 上训练一次，
+#   产出的 profdata 用 PROFILE_FROM=<文件> 喂给 build。
 #
 # 用法:
 #   scripts/pgo.sh config                    打印本次实际生效的参数（含探测结果）
@@ -45,6 +46,8 @@
 #   VP_COUNTERS=8                  value profile 每站点计数器数（6~8，置空关闭）
 #   OPT_FLAGS="-O3 -DNDEBUG"       训练与最终构建共用的优化级别（必须一致）
 #   PGO_WARN_MISMATCH=0            关掉 hash mismatch 警告（默认不关）
+#   PROFILE_FROM=<profdata>        build 直接用这份 profile，代替 WORK/profdata/round-N
+#                                  （用于「aarch64 机器上原生训练、拷回来只做构建」）
 #   TARGETS=AArch64;ARM            最终产物编哪些后端（shell 里要加引号）
 #   TRAIN_TARGETS=<同上>           训练用插桩 clang 的后端集；默认 TARGETS + 本机后端
 #   BOOTSTRAP_TARGETS=<同上>       自举编哪些后端；默认同 TRAIN_TARGETS（须与最终产物一致）
@@ -569,6 +572,7 @@ config() {
   printf 'VP 计数器     %s（置空则关闭）\n' "${VP_COUNTERS-8}"
   printf '优化级别      %s（训练与最终共用）\n' "$OPT_FLAGS"
   printf 'mismatch 警告 %s\n' "$([ "${PGO_WARN_MISMATCH-1}" = 0 ] && echo 关 || echo 开)"
+  [ -n "${PROFILE_FROM:-}" ] && printf '外部 profile  %s（build 时使用，不读 WORK/profdata）\n' "$PROFILE_FROM"
   echo
   printf '交叉目标      %s\n' "$TARGET_TRIPLE"
   printf 'musl 根       %s\n' "${MUSL_ROOT:-（没找到）}"
@@ -697,8 +701,17 @@ case $CMD in
     require_src
     preflight_final
     mkdir -p "$WORK"
-    pd=$(profdata_of "$ROUNDS")
-    if [ "$DRY" = 0 ] && [ ! -f "$pd" ]; then
+    if [ -n "${PROFILE_FROM:-}" ]; then
+      # 外部 profile：通常是别的机器（aarch64 上原生训练）产出的，拷过来直接用。
+      # 不给相对路径留坑：final_build 里传的是 cmake -DLLVM_PROFDATA_FILE=，
+      # 相对路径会按构建目录解析。
+      [ -f "$PROFILE_FROM" ] || die "PROFILE_FROM 指向的文件不存在: $PROFILE_FROM"
+      pd=$(cd "$(dirname "$PROFILE_FROM")" && pwd)/$(basename "$PROFILE_FROM")
+      echo "使用外部 profile：$pd"
+    else
+      pd=$(profdata_of "$ROUNDS")
+    fi
+    if [ "$DRY" = 0 ] && [ -z "${PROFILE_FROM:-}" ] && [ ! -f "$pd" ]; then
       echo "找不到 $pd" >&2
       if ls "$WORK"/profdata/*.profdata >/dev/null 2>&1; then
         echo "当前 WORK 下现有的 profdata：" >&2

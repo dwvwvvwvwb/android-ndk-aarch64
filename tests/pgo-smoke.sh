@@ -204,6 +204,16 @@ check "VP_COUNTERS= 关闭 vp-counters"            "! grep -q 'vp-counters-per-s
 check "VP_COUNTERS=N 覆盖默认 8"                 "grep -q 'vp-counters-per-site=12' \"$T/dry12.log\""
 ( cd "$ROOT" && WORK=$T/pgo-quiet PGO_WARN_MISMATCH=0 scripts/pgo.sh build --rounds 2 --dry-run > "$T/dryq.log" 2>&1 ) || true
 check "PGO_WARN_MISMATCH=0 传 -Wno-backend-plugin" "grep -q 'Wno-backend-plugin' \"$T/dryq.log\""
+# 跨机训练：aarch64 上采的 profile 拷过来，build 直接吃它，不找本地 round-N
+printf 'FAKE-PROFDATA\n' > "$T/ext.profdata"
+( cd "$ROOT" && WORK=$T/pgo-ext PROFILE_FROM=$T/ext.profdata \
+    scripts/pgo.sh build --rounds 2 --dry-run > "$T/dryext.log" 2>&1 ) || true
+check "PROFILE_FROM 顶替本地 round-2.profdata"   "grep -q 'LLVM_PROFDATA_FILE=$T/ext.profdata' \"$T/dryext.log\""
+check "PROFILE_FROM 时不引用 round-2.profdata"   "! grep -q 'round-2.profdata' \"$T/dryext.log\""
+( cd "$ROOT" && WORK=$T/pgo-ext2 PROFILE_FROM=$T/nope.profdata \
+    scripts/pgo.sh build --rounds 2 --dry-run > "$T/dryext2.log" 2>&1 ) \
+  && bad "PROFILE_FROM 指向不存在的文件却成功了"
+check "PROFILE_FROM 不存在时报错退出"            "grep -q 'PROFILE_FROM 指向的文件不存在' \"$T/dryext2.log\""
 
 say "status"
 ( cd "$ROOT" && scripts/pgo.sh status > "$T/status.log" 2>&1 ) || true
