@@ -572,6 +572,13 @@ config() {
     if _c=$(git -C "$LLVM_SRC" rev-parse --short=12 HEAD 2>/dev/null); then
       _d=$(git -C "$LLVM_SRC" describe --tags --always 2>/dev/null || true)
       printf '               commit %s%s\n' "$_c" "${_d:+（$_d）}"
+      # describe 出 "tag-N-gHASH" 说明 HEAD 在 tag 之后还有提交（跟着分支走）。
+      # 浅克隆拿不到 tag 对象时 _d 只是一串 hash，不含 -g，这里也就不误报。
+      case $_d in
+        *-g?*)
+          printf '               注意：当前不在任何 tag 上（%s），两台机器各自跟分支会漂，建议 checkout 到 release tag\n' "$_d"
+          ;;
+      esac
     fi
   fi
   printf '最终后端      %s\n' "$TARGETS"

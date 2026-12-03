@@ -136,6 +136,12 @@ check "config 标出 CDDA 被显式关掉"    "grep -q '只跑合成语料' \"$T
 ( cd "$ROOT" && scripts/pgo.sh config > "$T/config-git.log" 2>&1 ) || bad "git 仓库下 config 失败"
 check "config 打印源码 commit"         "grep -qE 'commit [0-9a-f]{12}' \"$T/config-git.log\""
 
+# 在 tag 之后又走了一个提交 = 跟着分支在漂，config 要提醒
+check "在 tag 上时不提醒"              "! grep -q '不在任何 tag 上' \"$T/config-git.log\""
+( cd "$T/src" && git tag vtest && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m t2 ) 2>/dev/null
+( cd "$ROOT" && scripts/pgo.sh config > "$T/config-drift.log" 2>&1 ) || bad "漂移场景下 config 失败"
+check "离开 tag 后提醒对账"            "grep -q '不在任何 tag 上' \"$T/config-drift.log\""
+
 say "第 1 轮"
 ( cd "$ROOT" && scripts/pgo.sh round > "$T/r1.log" 2>&1 ) || { bad "round 失败"; tail -20 "$T/r1.log"; }
 N1=$(wc -l < "$FAKE_LOG")

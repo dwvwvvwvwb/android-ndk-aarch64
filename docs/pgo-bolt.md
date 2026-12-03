@@ -258,6 +258,11 @@ PROFILE_FROM=/path/to/round-1.profdata scripts/pgo.sh build
 **同一套 sysroot 与 `OPT_FLAGS`/`TARGETS`**。出发前把
 `pgo-work/train-build-r1/CMakeCache.txt` 一起带回 PC，`build` 会拿它对账优化级别。
 
+源码统一用 tag `llvmorg-19.1.7`（19.x 的收官版本，就是 `release/19.x` 的末点
+`cd708029e0b2`）。写 tag 而不是分支，是因为分支理论上还能前进，而 PGO 要求两边
+字节级同一份源码；`scripts/pgo.sh config` 会打 `commit xxxxxxxx（tag）`，如果当前
+不在任何 tag 上（describe 出 `xxx-N-gHASH`）还会额外提醒一句。
+
 
 ## BOLT：先探，别指望
 

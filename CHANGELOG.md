@@ -1,5 +1,16 @@
 # 变更记录
 
+## 2026-12-04（源码统一钉在 llvmorg-19.1.7）
+
+`llvmorg-19.1.7` 就是 `release/19.x` 的末点（`cd708029e0b2`，19.x 不再出
+19.1.8），两者同 commit。文档原来写「想贴近 r28b 就 checkout 3b5e7c83」，那个点
+在 19.1.0 之前，不含 19.1.x 的修复，且退回去也不会让版本串变成官方那个。
+
+- README 的 clone 命令改成 `-b llvmorg-19.1.7`，说明用 tag 不用分支的理由
+- `config` 在 `describe` 出 `tag-N-gHASH`（跟着分支走）时加一句提醒
+- 更正上一版 CHANGELOG 里「release/19.x 还在收 backport」的说法：19.x 已收官
+- pgo-smoke 49 → 51 项（在 tag 上不提醒 / 离开 tag 提醒）
+
 ## 2026-12-04（记下与官方 r28b 的 LLVM 版本差异）
 
 r28b 的 clang 是 Android 的 fork：`clang-r530567d`，`clang --version` 仍写

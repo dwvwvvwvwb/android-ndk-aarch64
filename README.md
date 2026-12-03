@@ -132,15 +132,24 @@ swap=8GB
 `llvm-project` 的根目录（里面才有 `llvm/CMakeLists.txt`）：
 
 ```sh
-# 只要 19.x 最新，浅克隆约 400MB（.git）+ 1.3GB 工作区
-git clone --depth 1 -b release/19.x https://github.com/llvm/llvm-project
+# 19.x 最后一个发行版，浅克隆约 400MB（.git）+ 1.3GB 工作区
+git clone --depth 1 -b llvmorg-19.1.7 https://github.com/llvm/llvm-project
 ```
+
+用 tag 不用 `release/19.x`：两者目前指向同一个 commit（`cd708029e0b2`），但分支
+将来还可能收提交，tag 永远不动。PGO 要求训练机和构建机是**同一份源码**，用 tag
+就不必每次回头对 commit。`scripts/pgo.sh config` 会打印当前 commit 和 tag。
+
+19.1.7 是 19.x 的收官版本（其后 19.1.x 不再发），比 19.0.0 多修一轮 codegen
+崩溃和误编译；反正都拿不到 Android 的私有补丁，没有理由退回 `.0`。
 
 国内拉 GitHub 慢的话可以换镜像（注意镜像可能滞后于上游）：
 `https://gitee.com/mirrors/llvm-project.git` 或 `https://gitclone.com/github.com/llvm/llvm-project`。
 
 想更贴近 NDK r28b，需要 checkout 到 `3b5e7c83a6e226d5bd7ed2e9b67449b64812074c`
-（r28b 对应的 19.x 基线），但那要完整历史，`.git` 约 1.5GB，浅克隆做不到。
+（r28b 对应的 19.x 基线，位于 19.1.0 之前），但那要完整历史，`.git` 约 1.5GB，
+浅克隆做不到。而且它是 19.x 早段的点，不含 19.1.1~19.1.7 的修复，**不建议为了
+“贴近官方”退回去**——官方版本串写的是 19.0.0，退到那个 commit 也不会变成同一个。
 另外 Android 的 LLVM fork 在 `android.googlesource.com`，国内基本不可达，也没做 cherry-pick。
 
 ```sh
@@ -277,8 +286,7 @@ apt update && apt install -y git
 git clone <本仓库地址> /root/repo
 
 # llvm-project 源码：cernet 有全量镜像（会 302 到 SJTU），比 GitHub 快得多。
-# 用 tag 而不是分支——PC 和手机必须同一个 commit，release/19.x 还在收 backport，
-# 两边不同时间 clone 会差几个提交，profile 就全对不上了。
+# 用 tag 不用分支——PC 和手机必须同一个 commit，tag 不会动。
 git clone --depth 1 -b llvmorg-19.1.7 \
   https://mirrors.cernet.edu.cn/llvm-project.git /root/llvm-project
 
@@ -298,8 +306,11 @@ PROFILE_FROM=/path/round-1.profdata scripts/pgo.sh build
 ```
 
 手机上 `scripts/pgo.sh config` 会打印 `commit xxxxxxxx`，和 PC 上那份对一眼就知道
-源码是否一致。cernet 镜像我实测过 `release/19.x` 与 GitHub 是同一个 commit
-（`cd708029e0b2`），可以放心用。
+源码是否一致。cernet 镜像我实测过 `llvmorg-19.1.7` 解析到 `cd708029e0b2`，与 GitHub
+完全一致，可以放心用。
+
+`llvmorg-19.1.7` 就是 `release/19.x` 分支的末点（19.x 不再出 19.1.8），所以写 tag
+不多花任何代价，却省掉「分支后来又动了」的风险。
 
 `mirrors.cernet.edu.cn/llvm-apt/llvm.sh` 也能装 clang-19（`bash llvm.sh 19 -m=<镜像>`），
 但它就是把同一行 `deb` 拼出来、key 仍写死官方、默认包里也没有 `libclang-rt-19-dev`
