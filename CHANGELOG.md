@@ -1,5 +1,19 @@
 # 变更记录
 
+## 2026-12-03（最终交叉构建只给 CXX 传 --gcc-toolchain）
+
+- **`scripts/pgo.sh build` 在 CMake 第一步就失败**：
+  `ld.lld: error: cannot open crtbeginT.o` / `unable to find library -lgcc`。
+  `--gcc-toolchain` 只加到了 `CMAKE_CXX_FLAGS`，而 CMake 的 `CMakeTestCCompiler`
+  用**C 编译器**做第一次链接探测，于是 `project()` 直接失败。
+  `-static` 链接要的 `libgcc.a`、`crtbeginT.o` 都不在 sysroot 里，在 GCC 自己的
+  目录下，必须靠 `--gcc-toolchain` 指过去。
+- 改为同时给 `CMAKE_C_FLAGS` 和 `CMAKE_CXX_FLAGS`；未设 `GCC_TOOLCHAIN` 时
+  按 `dirname $SYSROOT` 推断（musl-cross 的标准布局），推不出就明确报错，
+  不再让 ld.lld 报那种看不出根因的话。
+- 顺手修 `--dry-run` 下 `preflight_final` 往不存在的 `$WORK` 写 `probe.c`。
+- `tests/pgo-smoke.sh` 加 2 项断言（C 与 CXX 都得带 `--gcc-toolchain`），共 37 项。
+
 ## 2026-12-03（android 档整档挂在 -fuse-ld=lld 上）
 
 - **CDDA 的 android 档只编过 37 个 TU**，日志里满屏

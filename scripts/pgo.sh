@@ -176,13 +176,28 @@ preflight_final() {
     || echo "  注意: 源码里的 LLVM_PROFDATA_FILE 检查与预期不同，确认一下" >&2
   [ -n "$SYSROOT" ] || die "最终阶段要交叉，请设 SYSROOT=<aarch64-linux-musl 的 sysroot 目录>"
   [ -d "$SYSROOT" ] || die "SYSROOT 不是目录: $SYSROOT"
+  # -static 链接要 libgcc.a / crtbeginT.o，这两个不在 sysroot 里，在 GCC 自己的
+  # 目录下。缺 --gcc-toolchain 时 ld.lld 只会报 "cannot open crtbeginT.o" 和
+  # "unable to find library -lgcc"，看不出根因。先推断或报清楚。
+  if [ -z "${GCC_TOOLCHAIN:-}" ]; then
+    _g=$(dirname "$SYSROOT")
+    if [ -d "$_g/lib/gcc" ]; then
+      GCC_TOOLCHAIN=$_g
+      echo "  GCC_TOOLCHAIN 未设，按 SYSROOT 推断: $GCC_TOOLCHAIN"
+    fi
+  fi
+  [ -n "${GCC_TOOLCHAIN:-}" ] || die "缺 GCC_TOOLCHAIN。musl-cross 的根目录（里面有 lib/gcc/aarch64-linux-musl/<ver>），
+       通常就是 SYSROOT 的上一级：export GCC_TOOLCHAIN=$(dirname "$SYSROOT")"
+  [ -d "$GCC_TOOLCHAIN" ] || die "GCC_TOOLCHAIN 不是目录: $GCC_TOOLCHAIN"
+  [ -d "$GCC_TOOLCHAIN/lib/gcc" ] || warn "GCC_TOOLCHAIN 下没有 lib/gcc，--gcc-toolchain 可能仍然找不到 libgcc"
   TBLGEN=${LLVM_TABLEGEN:-$(command -v llvm-tblgen-19 || command -v llvm-tblgen || true)}
   CTBLGEN=${CLANG_TABLEGEN:-$(command -v clang-tblgen-19 || command -v clang-tblgen || true)}
   [ -n "$TBLGEN" ] && [ -x "$TBLGEN" ] || die "缺宿主 llvm-tblgen（交叉构建时 tablegen 必须在宿主上跑）"
   [ -n "$CTBLGEN" ] && [ -x "$CTBLGEN" ] || die "缺宿主 clang-tblgen"
   # 交叉链路先探一下，比等 20 分钟再失败强
-  echo 'int main(){return 0;}' > "$WORK/probe.c"
   if [ "$DRY" = 0 ]; then
+    mkdir -p "$WORK"
+    echo 'int main(){return 0;}' > "$WORK/probe.c"
     clang -target "$TARGET_TRIPLE" --sysroot="$SYSROOT" -static -fuse-ld=lld \
       ${GCC_TOOLCHAIN:+--gcc-toolchain="$GCC_TOOLCHAIN"} \
       "$WORK/probe.c" -o "$WORK/probe.out" 2>"$WORK/probe.log" \
@@ -349,8 +364,14 @@ final_build() {
   say "最终：clang 交叉编译 aarch64（带 profile）"
   if stamped final-pgo; then echo "  已完成，跳过"; return; fi
   [ "$DRY" = 1 ] || rm -rf "$fbuild" "$fout"
+  # --gcc-toolchain 必须同时给 C 和 CXX：CMake 的 CMakeTestCCompiler 用 C 编译器
+  # 做第一次链接探测，只给 CXX 的话探测必挂（crtbeginT.o / -lgcc 找不到），
+  # 于是 project() 直接失败，连配置都完不成。
   local tc=()
-  [ -n "$GCC_TOOLCHAIN" ] && tc+=("-DCMAKE_CXX_FLAGS=-O2 -DNDEBUG --gcc-toolchain=$GCC_TOOLCHAIN")
+  if [ -n "${GCC_TOOLCHAIN:-}" ]; then
+    tc+=("-DCMAKE_C_FLAGS=--gcc-toolchain=$GCC_TOOLCHAIN")
+    tc+=("-DCMAKE_CXX_FLAGS=--gcc-toolchain=$GCC_TOOLCHAIN")
+  fi
   run cmake -G Ninja -S "$LLVM_SRC/llvm" -B "$fbuild" \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=aarch64 \

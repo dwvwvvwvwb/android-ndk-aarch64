@@ -100,7 +100,7 @@ echo 'project(LLVM C CXX)' > "$T/src/llvm/CMakeLists.txt"
   echo 'set(LLVM_BUILD_INSTRUMENTED OFF CACHE STRING "Build LLVM and tools with PGO instrumentation")'
   echo 'message(FATAL_ERROR "LLVM_PROFDATA_FILE can only be specified when compiling with clang")'
 } > "$T/src/llvm/cmake/modules/HandleLLVMOptions.cmake"
-mkdir -p "$T/sysroot"
+mkdir -p "$T/sysroot" "$T/lib/gcc/aarch64-linux-musl/11"
 
 export PATH="$BIN:$PATH"
 export LLVM_SRC=$T/src
@@ -166,6 +166,10 @@ check "指定了 target triple"                     "grep -q 'CMAKE_CXX_COMPILER
 check "最终构建吃 round-2.profdata"              "grep -q 'LLVM_PROFDATA_FILE=.*round-2.profdata' \"$FAKE_LOG\""
 check "只装 toolchain（不装 libLLVM*.a）"          "grep -q 'LLVM_INSTALL_TOOLCHAIN_ONLY=ON' \"$FAKE_LOG\""
 check "有 install 产物"                          "[ -x \"$WORK/llvm-install-pgo/bin/clang\" ]"
+# --gcc-toolchain 必须同时给 C 和 CXX：CMake 的 CMakeTestCCompiler 用 C 编译器
+# 做第一次链接探测，只给 CXX 会报 crtbeginT.o / -lgcc 找不到，project() 直接失败。
+check "C 编译器带 --gcc-toolchain"                "grep -q 'CMAKE_C_FLAGS=--gcc-toolchain=' \"$FAKE_LOG\""
+check "CXX 编译器带 --gcc-toolchain"              "grep -q 'CMAKE_CXX_FLAGS=--gcc-toolchain=' \"$FAKE_LOG\""
 
 say "续跑与 dry-run"
 before=$(wc -l < "$FAKE_LOG")
