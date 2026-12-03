@@ -1,5 +1,18 @@
 # 变更记录
 
+## 2026-12-04（config 里的 musl/SYSROOT 为什么是空的）
+
+手机上 `config` 打出「musl 根 / SYSROOT / GCC_TOOLCHAIN 没找到」，看着像缺东西，
+其实这三项只喂 `build`（把 NDK 打出来那一步）。`round` 全程用自己的 clang，
+不碰 musl，空着完全正常。改了输出，别让人白折腾：
+
+- `config` 在三项都空时补一行「↑ 这三项只有 build 用；round 不需要」
+- `SYSROOT` 为空时不再打印一行没意义的「默认/探测」
+- `deps-debian.sh --fetch-musl` 加架构检查：musl.cc 的包是 x86_64 宿主，
+  在 aarch64 上解出来跑不了，直接拒绝并给出 native musl 的做法
+  （`apt install musl-dev musl-tools` + `SYSROOT=/usr`）
+
+
 ## 2026-12-04（装好了却说「还没有 debian」）
 
 pip 版 3.3.0 的容器落在 `$PREFIX/var/lib/chroot-distro/containers/<名字>/rootfs`，

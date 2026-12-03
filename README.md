@@ -72,8 +72,13 @@ clang 编 `tests/` 里的样例，那一步必须在 aarch64 上做。
 ```sh
 scripts/deps-debian.sh                # 只检查：列出缺什么，缺了退出码 1
 scripts/deps-debian.sh --install      # apt 装系统包 + apt.llvm.org 的 llvm/clang/lld 19
-scripts/deps-debian.sh --fetch-musl   # 下载 musl.cc 的 aarch64 交叉工具链
+scripts/deps-debian.sh --fetch-musl   # 下载 musl.cc 的 aarch64 交叉工具链（仅 x86_64 宿主）
 ```
+
+`--fetch-musl` 只在 x86_64 上有意义：musl.cc 的包全是 x86_64 宿主，在 aarch64
+机器（手机、开发板）上解出来是一堆跑不了的 x86_64 ELF。aarch64 上要打 NDK 包
+用 native musl 就够（`apt install musl-dev musl-tools`，`SYSROOT=/usr`）；只是跑
+`round` 训练的话，musl 工具链和 sysroot 都不需要。
 
 脚本对 **Debian 12/13 与 Ubuntu 22.04/24.04 通用**（都用 apt，包名一致），
 差别只在 apt.llvm.org 的仓库路径用发行版代号，脚本会自己认（`lsb_release` 缺失时
@@ -327,6 +332,8 @@ LLVM_APT=https://mirrors.cernet.edu.cn/llvm-apt \
   scripts/deps-termux-chroot.sh --install
 
 JOBS=4 scripts/pgo.sh config              # 确认 CDDA_SRC / ANDROID_NDK_HOME 都认出来了
+# musl 根 / SYSROOT / GCC_TOOLCHAIN 显示「没找到」是正常的：那三项只给 build
+# 用，round 全程用自己的 clang，不碰 musl。手机上不用装，也别装。
 JOBS=4 scripts/pgo.sh round               # 一晚到一天，中断可续
 
 # ---- 回 PC ----

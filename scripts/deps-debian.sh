@@ -261,6 +261,21 @@ fi
 
 if [ "$FETCH_MUSL" = 1 ]; then
   echo
+  # musl.cc 的包全是 x86_64 宿主，拿到 aarch64 上解出来是一堆跑不了的 x86_64 ELF。
+  # 而且 aarch64 机器本来就不需要它：目标是 aarch64-musl，musl 在那种机器上是
+  # native 的（musl-dev 就够），犯不上用交叉工具链。
+  if [ "$(uname -m)" != x86_64 ]; then
+    cat >&2 <<EOF
+== 跳过 --fetch-musl
+  当前是 $(uname -m)，musl.cc 的 aarch64-linux-musl-cross 是 x86_64 宿主工具链，
+  解出来跑不了。aarch64 机器上要打 NDK 包，用 native musl 就够了：
+    apt install -y musl-dev musl-tools
+    SYSROOT=/usr scripts/pgo.sh build
+  （musl-dev 提供 /usr/lib/aarch64-linux-musl/libc.a；clang 用 compiler-rt，
+    不需要 --gcc-toolchain。只是跑 round 训练的话，这两样都不需要。）
+EOF
+    exit 1
+  fi
   echo "== 下载 aarch64-linux-musl-cross 到 $MUSL_DIR"
   echo "   （musl.cc 约 103MB，国内直连可能只有几十 KB/s；慢的话先手动下载再解压到同一位置）"
   if [ -x "$MUSL_DIR/bin/aarch64-linux-musl-gcc" ]; then

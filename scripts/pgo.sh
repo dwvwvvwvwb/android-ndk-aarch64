@@ -701,8 +701,13 @@ config() {
   printf '交叉目标      %s\n' "$TARGET_TRIPLE"
   printf 'musl 根       %s\n' "${MUSL_ROOT:-（没找到）}"
   printf 'SYSROOT       %s\n' "${SYSROOT:-（没找到）}"
-  printf '              %s\n' "$(src_of SYSROOT)"
+  [ -n "$SYSROOT" ] && printf '              %s\n' "$(src_of SYSROOT)"
   printf 'GCC_TOOLCHAIN %s\n' "${GCC_TOOLCHAIN:-（没找到）}"
+  # 这三项只喂 build（把 NDK 打出来那一步）。round 全程用自己的 clang，
+  # 不碰 musl，所以在训练机上它们空着是正常的，别去折腾。
+  if [ -z "$MUSL_ROOT" ] && [ -z "$SYSROOT" ]; then
+    printf '              ↑ 这三项只有 build 用；round（训练）不需要，空着正常\n'
+  fi
   echo
   printf 'LLVM 自举     %s\n' "$([ "$LLVM_BOOTSTRAP" = 1 ] && echo 开 || echo 关)"
   printf 'CDDA 源码     %s\n' "${CDDA_SRC:-（没找到，只跑合成语料）}"
