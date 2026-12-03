@@ -126,6 +126,16 @@ CDDA_MODES=${CDDA_MODES-curses,tiles,android}
 ANDROID_NDK_HOME=${ANDROID_NDK_HOME-$(detect_ndk || true)}
 LLVM_BOOTSTRAP=${LLVM_BOOTSTRAP-1}
 
+# 训练构建与最终构建必须用同一套优化级别。
+# IR PGO 的 CFG 哈希由「每条边目标块索引的 CRC + select 数 + 间接调用点数 +
+# memop 数 + 边数」构成，-O2 和 -O3 的内联阈值与循环变换不同，同一个函数优化完
+# 的 CFG 就不一样，哈希对不上，整个函数的计数被丢弃：
+#   warning: ... function control flow change detected (hash mismatch) ... count discarded
+# CMake 的 Release 默认是 -O3 -DNDEBUG，训练构建一直吃这个默认值；最终构建原先
+# 显式写 -O2，于是两边错位。统一成 -O3（=训练现状），这样已有的插桩构建和
+# profile 不用重跑，只重跑最终构建。
+OPT_FLAGS=${OPT_FLAGS-"-O3 -DNDEBUG"}
+
 WORK=${WORK:-$ROOT/pgo-work}
 JOBS=${JOBS:-$(nproc 2>/dev/null || echo 4)}
 TRAIN=${TRAIN:-$ROOT/training/corpus.sh}
@@ -320,6 +330,7 @@ train_build() {  # $1=轮次
   fi
   run cmake -G Ninja -S "$LLVM_SRC/llvm" -B "$b" \
     -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_C_FLAGS_RELEASE="$OPT_FLAGS" -DCMAKE_CXX_FLAGS_RELEASE="$OPT_FLAGS" \
     -DCMAKE_C_COMPILER="$HOST_CC" -DCMAKE_CXX_COMPILER="$HOST_CXX" \
     -DLLVM_ENABLE_PROJECTS="clang;lld" \
     -DLLVM_TARGETS_TO_BUILD="$(train_targets)" \
@@ -430,10 +441,25 @@ merge_profiles() {  # $1=轮次 $2=force（追加语料时重算）
   mark "profdata-r$1"
 }
 
+# 训练构建与最终构建的优化级别必须一致，否则 IR PGO 会按 CFG 哈希把计数丢掉。
+# 只做提醒：正确的修法是改 OPT_FLAGS 或重跑训练，不是把警告静默掉。
+check_opt_consistency() {
+  local cache=$WORK/train-build-r1/CMakeCache.txt f
+  [ -f "$cache" ] || return 0
+  f=$(sed -n 's/^CMAKE_CXX_FLAGS_RELEASE:[A-Z]*=//p' "$cache" | head -1)
+  [ -n "$f" ] || return 0
+  [ "$f" = "$OPT_FLAGS" ] && return 0
+  warn "训练构建的优化级别是「$f」，最终构建是「$OPT_FLAGS」，不一致。
+       IR PGO 会按 CFG 哈希丢弃不匹配函数的计数（hash mismatch），PGO 收益打折。
+       让两边一致：改 OPT_FLAGS；如果训练那份才是对的，删
+       $WORK/stamp/train-build-r1.done 后重跑 round。"
+}
+
 final_build() {
   local pd=$1 fbuild=$WORK/build-cross fout=$WORK/llvm-install-pgo
   say "最终：clang 交叉编译 aarch64（带 profile）"
   if stamped final-pgo; then echo "  已完成，跳过"; return; fi
+  check_opt_consistency
   [ "$DRY" = 1 ] || rm -rf "$fbuild" "$fout"
   # --gcc-toolchain 必须同时给 C 和 CXX：CMake 的 CMakeTestCCompiler 用 C 编译器
   # 做第一次链接探测，只给 CXX 的话探测必挂（crtbeginT.o / -lgcc 找不到），
@@ -449,8 +475,8 @@ final_build() {
     -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
     -DCMAKE_C_COMPILER_TARGET="$TARGET_TRIPLE" -DCMAKE_CXX_COMPILER_TARGET="$TARGET_TRIPLE" \
     -DCMAKE_SYSROOT="$SYSROOT" \
-    -DCMAKE_C_FLAGS_RELEASE="-O2 -DNDEBUG" \
-    -DCMAKE_CXX_FLAGS_RELEASE="-O2 -DNDEBUG" \
+    -DCMAKE_C_FLAGS_RELEASE="$OPT_FLAGS" \
+    -DCMAKE_CXX_FLAGS_RELEASE="$OPT_FLAGS" \
     -DCMAKE_EXE_LINKER_FLAGS="-static -fuse-ld=lld" \
     -DCMAKE_FIND_LIBRARY_SUFFIXES=".a" \
     -DCMAKE_INSTALL_PREFIX="$fout" \

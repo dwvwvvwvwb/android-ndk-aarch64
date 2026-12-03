@@ -179,6 +179,10 @@ check "有 install 产物"                          "[ -x \"$WORK/llvm-install-p
 # 做第一次链接探测，只给 CXX 会报 crtbeginT.o / -lgcc 找不到，project() 直接失败。
 check "C 编译器带 --gcc-toolchain"                "grep -q 'CMAKE_C_FLAGS=--gcc-toolchain=' \"$FAKE_LOG\""
 check "CXX 编译器带 --gcc-toolchain"              "grep -q 'CMAKE_CXX_FLAGS=--gcc-toolchain=' \"$FAKE_LOG\""
+# IR PGO 的 CFG 哈希由边结构/select/间接调用/边数决定，训练与最终优化级别不一致
+# 会让整个函数的计数被丢弃（hash mismatch）。训练与最终必须都是 -O3 -DNDEBUG。
+check "训练与最终用同一套优化级别（-O3 -DNDEBUG 各一次）" \
+  "[ \"\$(grep -c 'CMAKE_CXX_FLAGS_RELEASE=-O3 -DNDEBUG' \"$FAKE_LOG\")\" = 2 ]"
 
 say "续跑与 dry-run"
 before=$(wc -l < "$FAKE_LOG")

@@ -1,5 +1,17 @@
 # 变更记录
 
+## 2026-12-03（训练与最终构建的优化级别不一致，导致 hash mismatch）
+
+- 应用 profile 时大量
+  `warning: ... function control flow change detected (hash mismatch) ... count discarded`。
+  原因是 IR PGO 的 CFG 哈希由**优化后的基本块/边结构**算出（边索引 CRC +
+  `select` 数 + 间接调用点 + `memop` 数 + 边数），而训练构建吃 CMake Release
+  默认的 `-O3`，最终构建显式写了 `-O2`，内联不同 → 哈希全变，整份计数被丢弃。
+- 新增 `OPT_FLAGS`（默认 `-O3 -DNDEBUG`），训练与最终构建共用；`build` 开始前
+  读 `train-build-r1/CMakeCache.txt` 对账，不一致直接警告并说明怎么修。
+- 已经跑完的训练不用重来：插桩构建本来就是 `-O3`，只重跑 `build`。
+- `tests/pgo-smoke.sh` 加 1 项断言，共 41 项；`docs/pgo-bolt.md` 补一节原理说明。
+
 ## 2026-12-03（挡住「输出目录落在骨架里面」）
 
 - `makedk.sh` 只把官方骨架当只读输入（`cp -a "$SRC/." "$DST/"`），所有删除、

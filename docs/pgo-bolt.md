@@ -162,6 +162,38 @@ profile 变糊，PGO 收益打折。
 `8`；`VP_COUNTERS=N` 可调，`VP_COUNTERS=` 关闭。该选项只能出现一次，重复会报
 `may only occur zero or one times!`。
 
+### CFG 哈希不匹配（`hash mismatch ... count discarded`）
+
+应用 profile 时可能刷出一堆：
+
+```
+warning: .../IR/Module.cpp: function control flow change detected (hash mismatch)
+  _ZN4llvm6Module17getOrInsertGlobalE... Hash = 742261418966908927
+  up to 104337 count discarded [-Wbackend-plugin]
+```
+
+profile 按「函数名 + CFG 哈希」匹配，哈希是**优化后的 IR**算出来的：
+
+- 低 32 位：每条边的目标基本块索引做 CRC；
+- 高 32 位：`select` 数、间接调用点数、`memop` 数、边数依次做 CRC。
+
+所以只要编译完的基本块/边结构不一样，哈希就变，该函数的计数整份丢弃 —— 构建
+不会失败，只是这些函数退化成「没有 profile」编译。
+
+最常见的两个原因：
+
+1. **训练与最终的优化级别不同**。CMake 的 Release 默认是 `-O3 -DNDEBUG`，
+   训练构建吃默认值；最终构建以前显式写 `-O2`，内联阈值不同 → 大面积不匹配。
+   现在两边统一由 `OPT_FLAGS` 控制（默认 `-O3 -DNDEBUG`），`build` 开始时会读
+   `train-build-r1/CMakeCache.txt` 对账，不一致直接警告。
+2. **源码或编译宏变了**（改 commit、`LLVM_ENABLE_ASSERTIONS` 切换）。插桩产物
+   和 final 构建必须来自同一份源码、同一套宏。
+
+即便两边完全一致，**跨架构**（x86_64 训练 → aarch64 构建）仍会有一小部分不匹配：
+`-O3` 的循环向量化是 target-aware 的，`TTI` 不同，CFG 就会不同。这类残留属正常，
+量级远小于优化级别错位。不想看警告可以 `-mllvm -no-pgo-warn-mismatch`，但那是
+把问题盖住，不建议默认开。
+
 ## BOLT：暂时不做
 
 - BOLT 的 profile 与**具体二进制**绑定（build-id / 地址），必须在 aarch64 上采；
