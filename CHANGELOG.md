@@ -1,5 +1,17 @@
 # 变更记录
 
+## 2026-12-04（源码镜像与 commit 对账）
+
+`mirrors.cernet.edu.cn/llvm-project.git` 是 GitHub 的全量镜像（实测
+`release/19.x` 与 GitHub 同一个 commit `cd708029e0b2`，会 302 到 SJTU），
+手机上下源码比 GitHub 快得多。但两边必须是同一个 commit，否则 profile 全废。
+
+- `scripts/pgo.sh config` 多打一行 `commit xxxxxxxx（tag）`，PC 和手机贴出来对一眼
+- README 给出 `git clone --depth 1 -b llvmorg-19.1.7` 的写法，并说明为什么用 tag
+  而不是分支（release/19.x 还在收 backport）
+- 顺带核实镜像版 `llvm.sh`：`-m` 只是拼出同一行 deb，key 仍写死官方，默认包里
+  没有 `libclang-rt-19-dev`，不值得替换现有实现
+
 ## 2026-12-04（国内网络：Debian 源、LLVM 源可换）
 
 容器内装 clang-19 要加 apt.llvm.org，国内拉不动；Debian 12 的源还是 deb822 格式

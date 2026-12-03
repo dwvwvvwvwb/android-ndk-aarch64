@@ -131,6 +131,11 @@ check "config 打印生效的 SYSROOT"      "grep -qF \"$T/sysroot\" \"$T/config
 check "config 打印生效的 LLVM 源码"    "grep -qF \"$T/src\" \"$T/config.log\""
 check "config 标出 CDDA 被显式关掉"    "grep -q '只跑合成语料' \"$T/config.log\""
 
+# 手机和 PC 要对 commit，config 得把它打出来（非 git 目录时安静跳过）
+( cd "$T/src" && git init -q . && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m t ) 2>/dev/null
+( cd "$ROOT" && scripts/pgo.sh config > "$T/config-git.log" 2>&1 ) || bad "git 仓库下 config 失败"
+check "config 打印源码 commit"         "grep -qE 'commit [0-9a-f]{12}' \"$T/config-git.log\""
+
 say "第 1 轮"
 ( cd "$ROOT" && scripts/pgo.sh round > "$T/r1.log" 2>&1 ) || { bad "round 失败"; tail -20 "$T/r1.log"; }
 N1=$(wc -l < "$FAKE_LOG")

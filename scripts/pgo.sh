@@ -566,6 +566,14 @@ config() {
   printf '训练编译器    %s / %s\n' "$HOST_CC" "$HOST_CXX"
   printf 'LLVM 源码     %s\n' "${LLVM_SRC:-（没找到，需要 LLVM_SRC=<目录>）}"
   printf '              %s\n' "$(src_of LLVM_SRC)"
+  # 手机和 PC 必须同一份源码，不然 profile 白采。这里直接把 commit 摆出来对账。
+  if [ -n "${LLVM_SRC:-}" ]; then
+    local _c _d
+    if _c=$(git -C "$LLVM_SRC" rev-parse --short=12 HEAD 2>/dev/null); then
+      _d=$(git -C "$LLVM_SRC" describe --tags --always 2>/dev/null || true)
+      printf '               commit %s%s\n' "$_c" "${_d:+（$_d）}"
+    fi
+  fi
   printf '最终后端      %s\n' "$TARGETS"
   printf '              %s\n' "$(src_of TARGETS)"
   printf '训练后端      %s\n' "$(train_targets)"

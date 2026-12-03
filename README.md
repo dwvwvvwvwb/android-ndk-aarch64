@@ -274,6 +274,13 @@ chroot-distro install -n debian docker.m.daocloud.io/library/debian:12
 chroot-distro login debian
 apt update && apt install -y git
 git clone <本仓库地址> /root/repo
+
+# llvm-project 源码：cernet 有全量镜像（会 302 到 SJTU），比 GitHub 快得多。
+# 用 tag 而不是分支——PC 和手机必须同一个 commit，release/19.x 还在收 backport，
+# 两边不同时间 clone 会差几个提交，profile 就全对不上了。
+git clone --depth 1 -b llvmorg-19.1.7 \
+  https://mirrors.cernet.edu.cn/llvm-project.git /root/llvm-project
+
 cd /root/repo
 
 # 装依赖；国内用 DEBIAN_MIRROR / LLVM_APT 换源（clang-19 走 apt.llvm.org，
@@ -288,6 +295,14 @@ JOBS=4 scripts/pgo.sh round               # 一晚到一天，中断可续
 # ---- 回 PC ----
 PROFILE_FROM=/path/round-1.profdata scripts/pgo.sh build
 ```
+
+手机上 `scripts/pgo.sh config` 会打印 `commit xxxxxxxx`，和 PC 上那份对一眼就知道
+源码是否一致。cernet 镜像我实测过 `release/19.x` 与 GitHub 是同一个 commit
+（`cd708029e0b2`），可以放心用。
+
+`mirrors.cernet.edu.cn/llvm-apt/llvm.sh` 也能装 clang-19（`bash llvm.sh 19 -m=<镜像>`），
+但它就是把同一行 `deb` 拼出来、key 仍写死官方、默认包里也没有 `libclang-rt-19-dev`
+（要加 `--all`，会顺带拉 libc++/libomp/polly 几百 MB），所以脚本没改用它。
 
 `chroot-distro install` 的镜像可以换：`docker.1ms.run`、`dockerproxy.net` 等
 （`-n debian` 保证容器名还是 `debian`，后面 `login debian` 不用改）。容器内
