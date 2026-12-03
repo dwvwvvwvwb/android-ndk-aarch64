@@ -1,30 +1,40 @@
 #!/usr/bin/env bash
-# 在 Termux（root）里准备一个 Debian arm64 chroot，用来跑 aarch64 原生训练/构建。
+# aarch64 原生构建环境：装依赖 / 建容器 / 进容器。
 #
-#   scripts/deps-termux-chroot.sh            # 只检查：环境、rootfs、依赖
-#   scripts/deps-termux-chroot.sh --install  # 建 rootfs（若没有）+ 装依赖
-#   scripts/deps-termux-chroot.sh --enter    # 进 chroot（挂好 /proc /dev，bind 仓库）
-#   scripts/deps-termux-chroot.sh --bolt     # 额外检查 BOLT 能不能用（llvm-bolt / perf）
+#   scripts/deps-termux-chroot.sh --check     # 只检查（默认）
+#   scripts/deps-termux-chroot.sh --install   # 在 Debian 里装依赖 / 在 Termux 里建容器
+#   scripts/deps-termux-chroot.sh --enter     # 进容器（Termux 侧才有意义）
+#   scripts/deps-termux-chroot.sh --bolt      # 顺带查 llvm-bolt 与 perf_event 权限
 #
-# 为什么要 chroot 而不是直接用 Termux 的 clang：
-#   Termux 的 clang 目标是 aarch64-linux-android（bionic），而 NDK 的宿主工具是
-#   aarch64-linux-musl 静态二进制。目标三元组不同，前端 IR 就不同，PGO 的 CFG
-#   哈希对不上；编出来的东西也不一定能在 proot/普通 Linux 上跑。Debian chroot
-#   里用同一套 musl 工具链，才和 x86 上那套流程对齐。
+# 两种运行位置，脚本自己认：
 #
-# 为什么不用 proot 跑：proot 靠 ptrace 拦系统调用，编译这种 fork/exec 密集的
-# 负载会慢好几倍。有 root 就直接 chroot。
+#   A. 已经在 Debian 里（/etc/debian_version 存在、没有 $PREFIX）
+#      chroot-distro login / proot-distro login / 普通 Debian 都算。
+#      只做「装依赖」：clang-19、lld、tablegen、profile runtime、musl 工具链。
+#
+#   B. 在 Termux 里（有 $PREFIX）
+#      只做「建容器 + 送你进去」，不碰 apt。
+#      优先 chroot-distro（magisk 模块，内核 chroot，原生速度）；
+#      没有就 proot-distro 下 rootfs，再用 chroot 进（不用 proot login，那会慢几倍）。
+#
+# 为什么不直接用 Termux 的 clang：它是 aarch64-linux-android（bionic），而 NDK 的
+# 宿主工具是 aarch64-linux-musl。三元组不同，前端 IR 就不同，PGO 的 CFG 哈希对
+# 不上，编出来的东西也不保证能在 proot/普通 Linux 上跑。
 #
 # 环境变量：
-#   ROOTFS=<目录>     默认 $PREFIX/var/lib/proot-distro/installed-rootfs/debian
-#   APT_MIRROR=<url>  默认沿用 rootfs 里的 sources.list
+#   CD_NAME=debian      chroot-distro 里的容器名
+#   ROOTFS=<目录>       proot-distro 的 rootfs 路径
+#   MUSL_DIR=<目录>     musl 工具链位置，默认 ~/toolchains/aarch64-linux-musl-cross
 set -euo pipefail
 
 PROG=$(basename "$0")
 HERE=$(cd "$(dirname "$0")/.." && pwd)
-ROOTFS=${ROOTFS:-${PREFIX:-}/var/lib/proot-distro/installed-rootfs/debian}
 MODE=check
 WITH_BOLT=0
+CD_NAME=${CD_NAME:-debian}
+ROOTFS=${ROOTFS:-${PREFIX:-}/var/lib/proot-distro/installed-rootfs/debian}
+# 只为了让冒烟测试能模拟「既不是 Termux 也不是 Debian」
+DEB_FILE=${DEB_FILE:-/etc/debian_version}
 ORIG_ARGS=("$@")
 
 usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; }
@@ -47,191 +57,288 @@ while [ $# -gt 0 ]; do
   shift
 done
 
-# ---------------------------------------------------------------- 环境判定
-say "环境"
-[ -n "${PREFIX:-}" ] && [ -d "${PREFIX:-}/bin" ] \
-  || die "这不是 Termux（没有 \$PREFIX）。普通 Debian 上直接用 scripts/deps-debian.sh"
-ok "Termux（$PREFIX）"
+# ---------------------------------------------------------------- 共用函数
+install_deps() {
+  export DEBIAN_FRONTEND=noninteractive
+  export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+  local miss=0
+  _no() { printf '  [缺]   %s\n' "$*"; miss=$((miss + 1)); }
 
+  echo "== apt"
+  apt-get update -qq || die "apt-get update 失败（网络？镜像源？）"
+
+  # Debian 12 bookworm 仓库里没有 clang-19（13/trixie 才自带），没有就加 apt.llvm.org
+  if ! apt-cache show clang-19 >/dev/null 2>&1; then
+    . /etc/os-release
+    cn=${VERSION_CODENAME:-bookworm}
+    echo "  仓库里没有 clang-19，添加 apt.llvm.org（$cn）"
+    apt-get install -y -qq wget gnupg ca-certificates >/dev/null
+    wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key |
+      gpg --dearmor -o /usr/share/keyrings/llvm.gpg
+    echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] http://apt.llvm.org/$cn/ llvm-toolchain-$cn-19 main" \
+      > /etc/apt/sources.list.d/llvm19.list
+    apt-get update -qq || true
+  fi
+
+  echo "== 安装（约 1.5–2 GB）"
+  apt-get install -y -qq \
+    clang-19 lld-19 llvm-19 clang-tools-19 libclang-rt-19-dev \
+    cmake ninja-build git python3 build-essential pkg-config \
+    zlib1g-dev libzstd-dev libxml2-dev libedit-dev libncurses-dev \
+    curl xz-utils file ccache || die "apt-get install 失败，看上面的输出"
+
+  echo "== 校验"
+  local t rt md mem
+  for t in llvm-tblgen-19 clang-tblgen-19 ld.lld-19 cmake ninja git; do
+    if command -v "$t" >/dev/null 2>&1; then ok "$t"; else _no "$t"; fi
+  done
+  # 统一成不带版本号的名字，pgo.sh / deps-debian.sh 都按 clang、llvm-tblgen 找
+  for pair in "clang:/usr/bin/clang-19" "clang++:/usr/bin/clang++-19" \
+              "llvm-tblgen:/usr/bin/llvm-tblgen-19" "clang-tblgen:/usr/bin/clang-tblgen-19" \
+              "ld.lld:/usr/bin/ld.lld-19"; do
+    local n=${pair%%:*} p=${pair#*:}
+    [ -e "$p" ] || continue
+    command -v "$n" >/dev/null 2>&1 || ln -sf "$p" "/usr/local/bin/$n"
+  done
+
+  clang --version | head -1
+  rt=$(clang -print-runtime-dir 2>/dev/null || true)
+  if [ -n "$rt" ] && ls "$rt"/libclang_rt.profile*.a >/dev/null 2>&1; then
+    ok "profile runtime（$rt）"
+  else
+    _no "libclang_rt.profile.a（PGO 插桩必需，apt: libclang-rt-19-dev）"
+  fi
+
+  echo "== musl 交叉工具链"
+  md=${MUSL_DIR:-$HOME/toolchains/aarch64-linux-musl-cross}
+  if [ -x "$md/bin/aarch64-linux-musl-gcc" ]; then
+    ok "已有（$md）"
+  elif [ -d "$HERE/scripts" ]; then
+    MUSL_DIR=$md bash "$HERE/scripts/deps-debian.sh" --fetch-musl || _no "musl 工具链下载失败"
+  else
+    _no "手动跑 scripts/deps-debian.sh --fetch-musl"
+  fi
+
+  echo "== 资源"
+  mem=$(awk '/MemTotal/{printf "%d", $2/1024/1024}' /proc/meminfo)
+  echo "  内存 ${mem}GB，CPU $(nproc) 核"
+  if [ "${mem:-0}" -lt 8 ]; then
+    warn "内存不足 8GB：JOBS 压到 2–3，LLVM 链接最容易 OOM"
+  else
+    warn "手机散热优先，JOBS 建议 4（别按 $(nproc) 开）"
+  fi
+  return "$miss"
+}
+
+check_deps() {
+  local t rt md
+  for t in clang-19 llvm-tblgen-19 clang-tblgen-19 ld.lld-19 cmake ninja git; do
+    if command -v "$t" >/dev/null 2>&1; then ok "$t"; else no "$t"; fi
+  done
+  rt=$(clang-19 -print-runtime-dir 2>/dev/null || true)
+  if [ -n "$rt" ] && ls "$rt"/libclang_rt.profile*.a >/dev/null 2>&1; then
+    ok "profile runtime"
+  else
+    no "libclang_rt.profile.a（PGO 插桩必需）"
+  fi
+  md=${MUSL_DIR:-$HOME/toolchains/aarch64-linux-musl-cross}
+  if [ -x "$md/bin/aarch64-linux-musl-gcc" ]; then
+    ok "musl 工具链（$md）"
+  else
+    no "musl 工具链（scripts/deps-debian.sh --fetch-musl）"
+  fi
+}
+
+bolt_check() {
+  if command -v llvm-bolt >/dev/null 2>&1; then
+    ok "llvm-bolt（$(llvm-bolt --version 2>/dev/null | head -1)）"
+  elif command -v llvm-bolt-19 >/dev/null 2>&1; then
+    ok "llvm-bolt-19"
+  else
+    no "llvm-bolt（arm64 的 llvm-19 包里应当自带）"
+  fi
+  if command -v perf >/dev/null 2>&1; then
+    echo "  有 perf，试 perf_event 权限："
+    perf stat -e cycles true 2>&1 | tail -2 | sed 's/^/    /' || true
+  else
+    warn "没有 perf：BOLT 只能走 -instrument 模式采 profile（慢 2–3 倍）"
+  fi
+}
+
+# ================================================================ A. 在 Debian 里
+if [ -f "$DEB_FILE" ] && [ -z "${PREFIX:-}" ]; then
+  say "环境"
+  ok "Debian/Ubuntu 容器内（$(head -1 /etc/debian_version)）"
+  case $(uname -m) in
+    aarch64 | arm64) ok "架构 aarch64" ;;
+    *) warn "架构是 $(uname -m)，不是 aarch64 —— 采出来的 profile 用不上" ;;
+  esac
+  if [ "$(id -u)" != 0 ]; then
+    command -v sudo >/dev/null 2>&1 || die "需要 root（chroot-distro login 默认就是 root）"
+    echo "  用 sudo 重启自己…"
+    exec sudo bash "$0" "${ORIG_ARGS[@]}"
+  fi
+
+  case $MODE in
+    enter) echo "  已经在 Debian 里了：cd $HERE 直接干活" ;;
+    install)
+      install_deps || die "有 $? 项依赖没装上，看上面的输出"
+      echo
+      echo "依赖齐全。下一步："
+      echo "  cd $HERE && JOBS=4 scripts/pgo.sh config"
+      echo "  JOBS=4 scripts/pgo.sh round --dry-run"
+      ;;
+    *)
+      say "依赖"
+      check_deps
+      if [ "$WITH_BOLT" = 1 ]; then say "BOLT"; bolt_check; fi
+      echo
+      echo "只是检查，没有装任何东西。要装：--install"
+      ;;
+  esac
+  exit 0
+fi
+
+# ================================================================ B. 在 Termux 里
+say "环境"
+if [ -z "${PREFIX:-}" ] || [ ! -d "${PREFIX:-}/bin" ]; then
+  die "既不在 Termux 也不在 Debian 里，认不出环境（普通 Debian 上请直接用 scripts/deps-debian.sh）"
+fi
+ok "Termux（$PREFIX）"
 case $(uname -m) in
   aarch64 | arm64) ok "架构 aarch64" ;;
-  *) die "架构是 $(uname -m)。本脚本只服务 aarch64 的 Termux" ;;
+  *) die "架构是 $(uname -m)。本脚本只服务 aarch64" ;;
 esac
 
-# 有 root 才能 chroot。Termux 默认以普通用户跑，所以先把自己重启成 root。
+# 有 root 才能 chroot；Termux 默认普通用户，先把自己重启成 root
 if [ "$(id -u)" != 0 ]; then
-  command -v su >/dev/null 2>&1 || die "没有 su，装不了 root（magisk 之类）"
-  echo "  需要 root，正在用 su 重启自己…"
+  command -v su >/dev/null 2>&1 || die "没有 su（Magisk/KernelSU 授权了吗？）"
+  echo "  需要 root，正在用 su 重启自己（Magisk 会弹窗，点允许）…"
   exec su -c "$(printf '%q ' "$0" "${ORIG_ARGS[@]}")"
 fi
 ok "root"
-command -v chroot >/dev/null 2>&1 || die "没有 chroot 命令（toybox 应当自带；都没有就用 proot 兜底）"
 
-# ---------------------------------------------------------------- rootfs
-say "Debian rootfs"
-if [ -f "$ROOTFS/etc/debian_version" ]; then
-  ok "$ROOTFS（$(cat "$ROOTFS/etc/debian_version" 2>/dev/null | head -1)）"
-else
-  if [ "$MODE" = install ]; then
+# ---- 后端选择
+BACKEND=""
+if command -v chroot-distro >/dev/null 2>&1; then
+  BACKEND=chroot-distro
+elif [ -x /system/bin/chroot-distro ]; then
+  BACKEND=chroot-raw
+elif command -v proot-distro >/dev/null 2>&1; then
+  BACKEND=proot-distro
+fi
+
+say "容器后端"
+case $BACKEND in
+  chroot-distro) ok "chroot-distro（$PREFIX/bin 里的包装）" ;;
+  chroot-raw) ok "/system/bin/chroot-distro（没建 \$PREFIX/bin 包装，这里直接调）" ;;
+  proot-distro) warn "只有 proot-distro：用它下 rootfs，但进去用 chroot，不用 proot login" ;;
+  *) no "既没有 chroot-distro 也没有 proot-distro" ;;
+esac
+
+cd_run() { if [ "$BACKEND" = chroot-distro ]; then chroot-distro "$@"; else /system/bin/chroot-distro "$@"; fi; }
+
+if [ "$BACKEND" = chroot-distro ] || [ "$BACKEND" = chroot-raw ]; then
+  installed=0
+  cd_run list 2>/dev/null | grep -qw "$CD_NAME" && installed=1
+  case $MODE in
+    enter)
+      [ "$installed" = 1 ] || die "还没有 $CD_NAME：先 --install"
+      echo "进入 $CD_NAME（退出用 exit）"
+      cd_run login "$CD_NAME"
+      ;;
+    install)
+      if [ "$installed" = 0 ]; then
+        echo "  安装 $CD_NAME（下载 rootfs，几分钟）"
+        cd_run install "$CD_NAME" ||
+          die "chroot-distro install $CD_NAME 失败（已经装过？用 chroot-distro list 看名字，CD_NAME=... 指定）"
+      fi
+      cat <<EOF
+
+容器就绪。接下来都在 Termux 里执行（不是 chroot 里）：
+
+  scripts/deps-termux-chroot.sh --enter      # 进去，默认 root
+
+  # 进去之后：
+  apt update && apt install -y git
+  git clone <本仓库地址> /root/repo
+  cd /root/repo && scripts/deps-termux-chroot.sh --install
+  JOBS=4 scripts/pgo.sh round
+
+为什么要在里面重新 clone：chroot-distro 的 --bind 在不同魔改版本上行为不一致，
+直接把仓库 bind 进去不一定生效；容器里 clone 一次最省事，容器和 Termux 的 home
+本来就是隔离的，权限也不会互相踩。
+EOF
+      if [ "$WITH_BOLT" = 1 ]; then
+        echo
+        echo "BOLT：依赖装完后，在容器里跑 scripts/deps-termux-chroot.sh --bolt"
+      fi
+      ;;
+    *)
+      if [ "$installed" = 1 ]; then ok "$CD_NAME 已安装"; else no "$CD_NAME 未安装（--install 会装）"; fi
+      echo
+      echo "检查完毕：缺 $MISSING 项"
+      if [ "$MISSING" = 0 ]; then exit 0; else exit 1; fi
+      ;;
+  esac
+  exit 0
+fi
+
+# ---- proot-distro 兜底：下 rootfs，然后 chroot 进去
+if [ "$BACKEND" = proot-distro ]; then
+  if [ ! -f "$ROOTFS/etc/debian_version" ]; then
+    if [ "$MODE" != install ]; then no "$ROOTFS（--install 会下）"; exit 1; fi
     echo "  没有 rootfs，用 proot-distro 下 Debian arm64"
-    # proot-distro 以普通用户身份下载并解包，rootfs 落到 $PREFIX/var/lib/...
-    command -v proot-distro >/dev/null 2>&1 || {
-      echo "  先装 proot-distro：pkg install -y proot-distro"
-      die "缺少 proot-distro"
-    }
     proot-distro install debian || die "proot-distro install debian 失败"
-    [ -d "$ROOTFS" ] || die "装完了但没找到 $ROOTFS（rootfs 位置变了？用 ROOTFS=... 指定）"
-    ok "$ROOTFS"
-  else
-    no "$ROOTFS（--install 会建；也可以 ROOTFS=... 指向已有 rootfs）"
   fi
+  ok "$ROOTFS"
+
+  ismounted() { grep -qs " $1 " /proc/mounts; }
+  mount_all() {
+    mkdir -p "$ROOTFS/proc" "$ROOTFS/sys" "$ROOTFS/dev" "$ROOTFS/dev/pts" "$ROOTFS/root/repo"
+    ismounted "$ROOTFS/proc" || mount -t proc proc "$ROOTFS/proc"
+    ismounted "$ROOTFS/sys" || mount --bind /sys "$ROOTFS/sys"
+    ismounted "$ROOTFS/dev" || mount --bind /dev "$ROOTFS/dev"
+    ismounted "$ROOTFS/dev/pts" || mount --bind /dev/pts "$ROOTFS/dev/pts"
+    ismounted "$ROOTFS/root/repo" || mount --bind "$HERE" "$ROOTFS/root/repo"
+    [ -f "${PREFIX:-}/etc/resolv.conf" ] && cp -f "${PREFIX:-}/etc/resolv.conf" "$ROOTFS/etc/resolv.conf"
+    return 0
+  }
+  command -v chroot >/dev/null 2>&1 || die "没有 chroot 命令（toybox 应当自带）"
+
+  case $MODE in
+    enter)
+      mount_all
+      echo "进入 $ROOTFS（仓库在 /root/repo，退出用 exit）"
+      exec chroot "$ROOTFS" /bin/bash --login
+      ;;
+    install)
+      mount_all
+      echo "在 chroot 里装依赖（几分钟到十几分钟）"
+      tmp=$ROOTFS/root/setup-deps.sh
+      {
+        echo '#!/bin/bash'
+        echo 'set -uo pipefail'
+        echo "HERE=/root/repo"
+        declare -f die ok no warn say install_deps
+        echo 'install_deps'
+      } > "$tmp"
+      chmod +x "$tmp"
+      chroot "$ROOTFS" /bin/bash "$tmp" || warn "有依赖没装上，进去后重跑 --install 可补"
+      echo
+      echo "完成。进入：scripts/deps-termux-chroot.sh --enter"
+      ;;
+    *)
+      ok "rootfs 在：进去用 --enter，装依赖用 --install"
+      if [ "$WITH_BOLT" = 1 ]; then warn "BOLT 检查要在容器里跑：--enter 之后 --bolt"; fi
+      exit 0
+      ;;
+  esac
+  exit 0
 fi
 
-ismounted() { grep -qs " $1 " /proc/mounts; }
-
-mount_all() {
-  mkdir -p "$ROOTFS/proc" "$ROOTFS/sys" "$ROOTFS/dev" "$ROOTFS/dev/pts" "$ROOTFS/root/repo"
-  ismounted "$ROOTFS/proc" || mount -t proc proc "$ROOTFS/proc"
-  ismounted "$ROOTFS/sys" || mount --bind /sys "$ROOTFS/sys"
-  ismounted "$ROOTFS/dev" || mount --bind /dev "$ROOTFS/dev"
-  ismounted "$ROOTFS/dev/pts" || mount --bind /dev/pts "$ROOTFS/dev/pts"
-  # 仓库 bind 进去，chroot 里就能直接跑 scripts/pgo.sh
-  ismounted "$ROOTFS/root/repo" || mount --bind "$HERE" "$ROOTFS/root/repo"
-  # Termux 的 DNS 在 $PREFIX/etc/resolv.conf，chroot 里得自己带一份
-  if [ -f "${PREFIX:-}/etc/resolv.conf" ]; then
-    cp -f "${PREFIX:-}/etc/resolv.conf" "$ROOTFS/etc/resolv.conf"
-  elif [ -f /etc/resolv.conf ]; then
-    cp -f /etc/resolv.conf "$ROOTFS/etc/resolv.conf"
-  fi
-}
-
-if [ "$MODE" = enter ]; then
-  [ -d "$ROOTFS" ] || die "rootfs 不存在，先 --install"
-  mount_all
-  echo "进入 $ROOTFS（仓库在 /root/repo，退出用 exit）"
-  exec chroot "$ROOTFS" /bin/bash --login
-fi
-
-# ---------------------------------------------------------------- 依赖
-# 在 chroot 里跑的部分：写成脚本再 chroot 执行，避免多层引号地狱
-gen_setup() {
-  local out=$ROOTFS/root/setup-deps.sh
-  mkdir -p "$ROOTFS/root"
-  cat > "$out" <<'INNER'
-#!/bin/bash
-set -uo pipefail
-export DEBIAN_FRONTEND=noninteractive
-MISS=0
-no() { printf '  [缺]   %s\n' "$*"; MISS=$((MISS + 1)); }
-ok() { printf '  [ok]   %s\n' "$*"; }
-warn() { printf '  [注意] %s\n' "$*"; }
-
-echo "== apt"
-export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-apt-get update -qq || { echo "apt-get update 失败（网络？镜像源？）"; exit 1; }
-
-# Debian 12 bookworm 没有 clang-19；trixie/13 才自带。没有就加 apt.llvm.org。
-if ! apt-cache show clang-19 >/dev/null 2>&1; then
-  . /etc/os-release
-  codename=${VERSION_CODENAME:-bookworm}
-  echo "  仓库里没有 clang-19，添加 apt.llvm.org（$codename）"
-  apt-get install -y -qq wget gnupg ca-certificates >/dev/null
-  wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key \
-    | gpg --dearmor -o /usr/share/keyrings/llvm.gpg
-  echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] http://apt.llvm.org/$codename/ llvm-toolchain-$codename-19 main" \
-    > /etc/apt/sources.list.d/llvm19.list
-  apt-get update -qq || true
-fi
-
-PKGS="clang-19 lld-19 llvm-19 clang-tools-19 libclang-rt-19-dev \
-      cmake ninja-build git python3 build-essential pkg-config \
-      zlib1g-dev libzstd-dev libxml2-dev libedit-dev libncurses-dev \
-      curl xz-utils file ccache"
-echo "== 安装（约 1.5–2 GB）"
-# shellcheck disable=SC2086
-apt-get install -y -qq $PKGS || { no "apt-get install 失败，看上面"; exit 1; }
-
-echo "== 校验"
-for t in clang-19 llvm-tblgen-19 clang-tblgen-19 ld.lld-19 cmake ninja git; do
-  if command -v "$t" >/dev/null 2>&1; then ok "$t"; else no "$t"; fi
-done
-command -v clang >/dev/null 2>&1 || ln -sf /usr/bin/clang-19 /usr/local/bin/clang
-command -v clang++ >/dev/null 2>&1 || ln -sf /usr/bin/clang++-19 /usr/local/bin/clang++
-command -v llvm-tblgen >/dev/null 2>&1 || ln -sf /usr/bin/llvm-tblgen-19 /usr/local/bin/llvm-tblgen
-command -v clang-tblgen >/dev/null 2>&1 || ln -sf /usr/bin/clang-tblgen-19 /usr/local/bin/clang-tblgen
-
-clang --version | head -1
-rt=$(clang -print-runtime-dir 2>/dev/null || true)
-if [ -n "$rt" ] && ls "$rt"/libclang_rt.profile*.a >/dev/null 2>&1; then
-  ok "profile runtime（$rt）"
-else
-  no "libclang_rt.profile.a（PGO 插桩必需）"
-fi
-
-echo "== musl 交叉工具链"
-if [ -x /root/toolchains/aarch64-linux-musl-cross/bin/aarch64-linux-musl-gcc ]; then
-  ok "已有"
-elif [ -d /root/repo/scripts ]; then
-  bash /root/repo/scripts/deps-debian.sh --fetch-musl || no "musl 工具链下载失败"
-else
-  no "仓库没 bind 进来，手动跑 scripts/deps-debian.sh --fetch-musl"
-fi
-
-echo "== 资源"
-mem=$(awk '/MemTotal/{printf "%d", $2/1024/1024}' /proc/meminfo)
-echo "  内存 ${mem}GB，CPU $(nproc) 核"
-if [ "${mem:-0}" -lt 8 ]; then
-  warn "内存不足 8GB：JOBS 压到 2–3，LLVM 链接阶段最容易 OOM"
-else
-  warn "手机散热优先，JOBS 建议 4（大核数，不是 $(nproc)）"
-fi
-echo
-[ "$MISS" = 0 ] && echo "依赖齐全" || echo "缺 $MISS 项，见上"
-exit "$MISS"
-INNER
-  chmod +x "$out"
-  echo "$out"
-}
-
-if [ "$MODE" = install ]; then
-  [ -d "$ROOTFS" ] || die "rootfs 不存在（先不带参数跑一遍看提示）"
-  mount_all
-  s=$(gen_setup)
-  echo
-  echo "在 chroot 里装依赖（几分钟到十几分钟，取决于网速）"
-  chroot "$ROOTFS" /bin/bash /root/setup-deps.sh || die "依赖安装有失败项，看上面的输出"
-  echo
-  echo "完成。进入：scripts/deps-termux-chroot.sh --enter"
-  echo "进去之后：cd /root/repo && JOBS=4 scripts/pgo.sh config"
-else
-  # 只检查：不挂载，只看看 rootfs 里有没有东西
-  if [ -d "$ROOTFS" ]; then
-    s=$ROOTFS/root/setup-deps.sh
-    if [ -f "$s" ]; then ok "root/setup-deps.sh 已生成（--install 会重新生成）"; else no "还没跑过 --install"; fi
-  fi
-  echo
-  echo "检查完毕：缺 $MISSING 项"
-  [ "$MISSING" = 0 ] && exit 0 || exit 1
-fi
-
-# ---------------------------------------------------------------- BOLT（可选）
-if [ "$WITH_BOLT" = 1 ]; then
-  say "BOLT 可行性"
-  mount_all
-  chroot "$ROOTFS" /bin/bash -c '
-    command -v llvm-bolt >/dev/null 2>&1 && llvm-bolt --version 2>/dev/null | head -1 \
-      || command -v llvm-bolt-19 >/dev/null 2>&1 && llvm-bolt-19 --version 2>/dev/null | head -1 \
-      || echo "  没有 llvm-bolt（arm64 的 Debian 包里应当自带，apt: llvm-19）"
-    if command -v perf >/dev/null 2>&1; then
-      echo "  有 perf；试一下 perf_event 权限："
-      perf stat -e cycles true 2>&1 | tail -2
-    else
-      echo "  没有 perf：BOLT 只能走 -instrument 模式采 profile（能用，但慢 2–3 倍）"
-    fi
-  '
-  echo
-  echo "结论怎么读："
-  echo "  llvm-bolt 有、perf 能用   -> 可以走 perf record 采 BOLT profile"
-  echo "  llvm-bolt 有、perf 被拒  -> 走 llvm-bolt -instrument，按 docs/pgo-bolt.md 的步骤"
-  echo "  连 llvm-bolt 都没有      -> 放弃 BOLT，把 PGO 做好就够了"
-fi
+die "没有可用的容器后端。装一个：
+  chroot-distro（推荐，内核 chroot，原生速度）：Magisk 刷 chroot-distro.zip
+      （建议同时刷 busybox-ndk），然后建 \$PREFIX/bin/chroot-distro 包装：
+        su -c '/system/bin/chroot-distro list'
+  proot-distro（免 root，慢好几倍）：pkg install proot-distro"

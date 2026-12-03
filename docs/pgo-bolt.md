@@ -239,12 +239,14 @@ flag，做完一次可以一直复用。
 流程：
 
 ```sh
-# 0) 手机 + Termux + root：建 Debian arm64 chroot 并装齐依赖
+# 0) Termux + root：建容器（优先 chroot-distro，没有才用 proot-distro）
 scripts/deps-termux-chroot.sh --install
-scripts/deps-termux-chroot.sh --enter      # 进去，仓库 bind 在 /root/repo
+scripts/deps-termux-chroot.sh --enter
 
-# 1) aarch64 设备上（别用 Termux 原生 clang：triple 是 bionic）
-cd /root/repo && JOBS=4 scripts/pgo.sh round   # 产 pgo-work/profdata/round-1.profdata
+# 1) 容器里（Debian）：装依赖 + 拿仓库 + 训练（别用 Termux 原生 clang，triple 是 bionic）
+apt update && apt install -y git && git clone <仓库> /root/repo
+cd /root/repo && scripts/deps-termux-chroot.sh --install
+JOBS=4 scripts/pgo.sh round            # 产 pgo-work/profdata/round-1.profdata
 
 # 2) 拷回 PC，直接拿来构建
 PROFILE_FROM=/path/to/round-1.profdata scripts/pgo.sh build

@@ -256,12 +256,24 @@ PGO 峰值：只编 LLVM 约 30~45GB，加全语料 80~100GB。构建目录默�
 插桩 clang 本身就是 aarch64 二进制，哈希全部对上：
 
 ```sh
-scripts/deps-termux-chroot.sh --install   # Termux + root：建 Debian arm64 chroot
-scripts/deps-termux-chroot.sh --enter     # 进去，仓库 bind 在 /root/repo
-cd /root/repo && JOBS=4 scripts/pgo.sh round     # 一晚到一天，中断可续
-# 拷 pgo-work/profdata/round-1.profdata 回 PC
+# Termux（root）里：建容器（优先 chroot-distro，没有才用 proot-distro 下 rootfs）
+scripts/deps-termux-chroot.sh --install
+scripts/deps-termux-chroot.sh --enter     # 进 Debian，默认 root
+
+# 容器里（Debian）：装依赖、拿仓库、跑训练
+apt update && apt install -y git
+git clone <本仓库地址> /root/repo
+cd /root/repo && scripts/deps-termux-chroot.sh --install   # 在 Debian 里只装依赖
+JOBS=4 scripts/pgo.sh round               # 一晚到一天，中断可续
+
+# 回 PC
 PROFILE_FROM=/path/round-1.profdata scripts/pgo.sh build
 ```
+
+脚本靠「有没有 `$PREFIX`」判断自己在 Termux 还是已经在 Debian 里：前者只管建容器
+和进去，后者只管装依赖。优先用 `chroot-distro`（magisk 模块，走内核 chroot，原生
+速度）；没有才退到 `proot-distro` 下 rootfs，再用 `chroot` 进（不是 `proot login`，
+那个慢好几倍）。
 
 前置三条缺一不可：同一份 llvm-project commit、同版本 clang、同一套 sysroot 与
 `OPT_FLAGS`/`TARGETS`。手机侧注意散热、`JOBS` 压到 4、留 20GB 空间。

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# scripts/deps-termux-chroot.sh 的冒烟测试：只验环境判定与报错，不真的建 chroot。
+# scripts/deps-termux-chroot.sh 的冒烟测试：只验环境判定、后端选择与报错，不装任何东西。
 set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d)
@@ -15,24 +15,53 @@ say() { printf '\n== %s\n' "$*"; }
 
 S=$ROOT/scripts/deps-termux-chroot.sh
 
-say "非 Termux"
-( unset PREFIX TERMUX_VERSION; "$S" > "$T/np.log" 2>&1 ) && bad "没有 PREFIX 却通过了"
-check "指出这不是 Termux"            "grep -q '这不是 Termux' \"$T/np.log\""
-check "指向 deps-debian.sh"          "grep -q 'deps-debian.sh' \"$T/np.log\""
+say "在 Debian 里（本机就是，没有 \$PREFIX）"
+( unset PREFIX; "$S" --check > "$T/in.log" 2>&1 ); rc=$?
+check "识别成 Debian 容器内"         "grep -q 'Debian/Ubuntu 容器内' \"$T/in.log\""
+check "只检查不安装（提示 --install）" "grep -q '只是检查，没有装任何东西' \"$T/in.log\""
+check "检查模式退出码为 0"           "[ $rc = 0 ]"
+
+say "既不是 Termux 也不是 Debian"
+mkdir -p "$T/empty"
+# 用一个假 uname 让脚本走 Termux 分支，又不给 PREFIX
+printf '#!/bin/sh\necho aarch64\n' > "$T/fakebin_uname"
+mkdir -p "$T/fb" && cp "$T/fakebin_uname" "$T/fb/uname" && chmod +x "$T/fb/uname"
+( PATH="$T/fb:$PATH" DEB_FILE=/nonexistent "$S" > "$T/none.log" 2>&1 ) || true
+check "没有 PREFIX 时给出可读的报错"  "grep -q '认不出环境' \"$T/none.log\""
 
 say "假 Termux + 非 aarch64"
-mkdir -p "$T/prefix/bin" "$T/fakebin"
-printf '#!/bin/sh\necho x86_64\n' > "$T/fakebin/uname"
-chmod +x "$T/fakebin/uname"
-( PATH="$T/fakebin:$PATH" PREFIX="$T/prefix" "$S" > "$T/arch.log" 2>&1 ) && bad "x86_64 却通过了"
+mkdir -p "$T/prefix/bin" "$T/fb32"
+printf '#!/bin/sh\necho x86_64\n' > "$T/fb32/uname" && chmod +x "$T/fb32/uname"
+( PATH="$T/fb32:$PATH" PREFIX="$T/prefix" "$S" > "$T/arch.log" 2>&1 ) && bad "x86_64 却通过了"
 check "拒绝非 aarch64"               "grep -q '只服务 aarch64' \"$T/arch.log\""
 
-say "假 Termux + aarch64 + 没有 rootfs"
-printf '#!/bin/sh\necho aarch64\n' > "$T/fakebin/uname"
-( PATH="$T/fakebin:$PATH" PREFIX="$T/prefix" ROOTFS="$T/nope" "$S" > "$T/check.log" 2>&1 ) \
+say "假 Termux + aarch64 + chroot-distro"
+mkdir -p "$T/cdbin"
+cat > "$T/cdbin/chroot-distro" <<'EOF'
+#!/bin/sh
+case $1 in
+  list) echo "debian   [installed]  Debian 12" ;;
+  *) echo "fake $*" ;;
+esac
+EOF
+chmod +x "$T/cdbin/chroot-distro"
+( PATH="$T/cdbin:$T/fb:$PATH" PREFIX="$T/prefix" "$S" > "$T/cd.log" 2>&1 ); rc=$?
+check "认到 chroot-distro"           "grep -q 'chroot-distro' \"$T/cd.log\""
+check "列出 debian 已安装"           "grep -q 'debian 已安装' \"$T/cd.log\""
+check "chroot-distro 就绪时退出 0"   "[ $rc = 0 ]"
+check "不再提 proot-distro 兜底"     "! grep -q '只有 proot-distro' \"$T/cd.log\""
+
+say "假 Termux + aarch64 + 只有 proot-distro"
+mkdir -p "$T/pdbin"
+printf '#!/bin/sh\necho fake\n' > "$T/pdbin/proot-distro" && chmod +x "$T/pdbin/proot-distro"
+( PATH="$T/pdbin:$T/fb:$PATH" PREFIX="$T/prefix" ROOTFS="$T/nope" "$S" > "$T/pd.log" 2>&1 ) \
   && bad "没有 rootfs 时检查模式却返回 0"
-check "报出缺 rootfs"                "grep -q '\\[缺\\]' \"$T/check.log\""
-check "提示 --install"               "grep -q '\\-\\-install 会建' \"$T/check.log\""
+check "报出缺 rootfs"                "grep -q '\\[缺\\]' \"$T/pd.log\""
+check "提醒 --install 会下"          "grep -q '\\-\\-install 会下' \"$T/pd.log\""
+
+say "假 Termux + aarch64 + 什么后端都没有"
+( PATH="$T/empty:$T/fb:$PATH" PREFIX="$T/prefix" "$S" > "$T/nb.log" 2>&1 ) && bad "没有后端却通过了"
+check "给出安装 chroot-distro 的提示" "grep -q 'chroot-distro.zip' \"$T/nb.log\""
 
 say "参数与帮助"
 ( "$S" --help >/dev/null 2>&1 ) || bad "--help 非零退出"
