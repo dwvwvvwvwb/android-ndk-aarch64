@@ -22,6 +22,7 @@ clang 19.0.0 · lld · 静态 aarch64-musl 宿主工具
 | CMake 工具链（arm64 PIE） | 已验证（旧包；CDDA 安卓包就是用它编的） |
 | `ndk-build`（`libhello.so` + `libc++_shared.so`） | 已验证（旧包） |
 | 性能 | 比官方 clang 慢约 25%（构建耗时体感，未做基准），无 PGO/BOLT |
+| LLVM 版本 | 用 upstream `llvmorg-19.1.7`；官方 r28b 是 Android fork `clang-r530567d`（版本串仍写 19.0.0）。功能兼容，版本串不同 |
 | PGO | 脚本已就绪，可续跑；跨架构会丢掉部分热函数（Sema/SCEV 一类），要 100% 匹配需在 aarch64 上训练 |
 | BOLT | 有 `scripts/bolt.sh`，但静态 musl 二进制能否被 BOLT 处理未定，先 `probe` |
 | lldb / clangd / clang-tidy / bolt | 不包含（只编了 clang + lld） |
@@ -396,6 +397,13 @@ docs/
 
 ## 已知限制
 
+- **LLVM 版本与官方不是同一个 commit**：r28b 的 clang 是 Android 自己的 fork
+  （`clang-r530567d`，`clang --version` 里仍写 19.0.0，带 `+pgo +bolt +lto +mlgo`），
+  除了 upstream 的 bugfix 还有 Android 私有补丁（driver 的 16KB page 默认值、libc++ 改动等）。
+  本仓库用 upstream `llvmorg-19.1.7`：同一 major、ABI 兼容，NDK 的 sysroot / libc++ /
+  `libclang_rt.*` 与编译器版本解耦，日常编译、sanitizer、profile 运行时都能对上
+  （`INSTR_PROF_RAW_VERSION` 在 19.1.x 内稳定为 10）。真正拿不到的是 Android 那些私有
+  补丁和 BOLT/MLGO 那一层，属于重打包的固有差距。
 - **包偏瘦**：只编了 `clang;lld`，官方包里的这些宿主工具没有对应实现——
   `lldb`、`clangd`、`clang-tidy`、`llvm-bolt`、`merge-fdata`。Gradle/CMake
   常规构建不需要它们，原生调试和 IDE 会受影响。清单以包内

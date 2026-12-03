@@ -1,5 +1,16 @@
 # 变更记录
 
+## 2026-12-04（记下与官方 r28b 的 LLVM 版本差异）
+
+r28b 的 clang 是 Android 的 fork：`clang-r530567d`，`clang --version` 仍写
+19.0.0，带 `+pgo +bolt +lto +mlgo`。本仓库用 upstream `llvmorg-19.1.7`，不是
+同一个 commit，但同一 major、ABI 兼容。
+
+- README「已知限制」补一条：sysroot / libc++ / `libclang_rt.*` 与编译器版本解耦，
+  日常编译、sanitizer、profile 都对得上（`INSTR_PROF_RAW_VERSION` 在 19.1.x 内是 10）
+- 拿不到的是 Android 私有补丁与 BOLT/MLGO，属重打包固有限制
+- 状态表加一行「LLVM 版本」
+
 ## 2026-12-04（源码镜像与 commit 对账）
 
 `mirrors.cernet.edu.cn/llvm-project.git` 是 GitHub 的全量镜像（实测
