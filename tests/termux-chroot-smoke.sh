@@ -11,6 +11,7 @@ check() {
   else FAIL=$((FAIL + 1)); printf '  FAIL  %s\n' "$1"; fi
 }
 bad() { FAIL=$((FAIL + 1)); printf '  FAIL  %s\n' "$1"; }
+ok() { PASS=$((PASS + 1)); printf '  ok    %s\n' "$1"; }
 say() { printf '\n== %s\n' "$*"; }
 
 S=$ROOT/scripts/deps-termux-chroot.sh
@@ -76,5 +77,14 @@ say "参数与帮助"
 ( "$S" --bogus > "$T/bogus.log" 2>&1 ) && bad "未知参数却通过了"
 check "未知参数报错"                 "grep -q '未知参数' \"$T/bogus.log\""
 
-printf '\n通过 %d 项，失败 %d 项\n' "$PASS" "$FAIL"
-[ "$FAIL" = 0 ]
+say "su 重启的构造（静态检查）"
+# Magisk 的 su 用 /system/bin/sh 执行 -c，PATH 里没有 Termux 的 bin；
+# 而且此时 cwd 不保证还是原目录。两样都得钉成绝对路径。
+# 这里不用 check()：它的 eval 会把 $( 再解析一遍，改为直接执行。
+if grep -Fq 'command -v bash' "$S"; then ok "解释器取绝对路径"; else bad "解释器取绝对路径"; fi
+if grep -Fq 'SELF=$(cd' "$S"; then ok "脚本路径钉成绝对"; else bad "脚本路径钉成绝对"; fi
+if grep -Fq 'PREFIX=$(printf %q' "$S"; then ok "PREFIX 显式带过 su"; else bad "PREFIX 显式带过 su"; fi
+
+echo
+echo "通过 $PASS 项，失败 $FAIL 项"
+[ "$FAIL" -eq 0 ]

@@ -243,7 +243,18 @@ esac
 if [ "$(id -u)" != 0 ]; then
   command -v su >/dev/null 2>&1 || die "没有 su（Magisk/KernelSU 授权了吗？）"
   echo "  需要 root，正在用 su 重启自己（Magisk 会弹窗，点允许）…"
-  exec su -c "$(printf '%q ' "$0" "${ORIG_ARGS[@]}")"
+  # 两个坑：
+  #   1. $0 可能是相对路径（scripts/deps-termux-chroot.sh），su 之后的 cwd
+  #      不保证还在原目录，于是 /system/bin/sh 报 No such file；
+  #   2. Magisk 的 su 用 /system/bin/sh 执行 -c，PATH 里没有 Termux 的
+  #      $PREFIX/bin，只写 `bash` 会得到 "bash: inaccessible or not found"。
+  # 所以解释器和脚本都钉成绝对路径；PREFIX/PATH 也得显式带过去 —— su 会清
+  # 环境，丢了 PREFIX 脚本会把自己当成 Debian，走错分支。
+  SELF=$(cd "$(dirname "$0")" >/dev/null 2>&1 && pwd)/$(basename "$0")
+  BASH_BIN=$(command -v bash 2>/dev/null || true)
+  [ -n "$BASH_BIN" ] || BASH_BIN=$PREFIX/bin/bash
+  ROOT_PATH="$PREFIX/bin:/system/bin:/system/xbin:/sbin:/usr/bin:/bin"
+  exec su -c "PREFIX=$(printf %q "$PREFIX") PATH=$(printf %q "$ROOT_PATH") $(printf %q "$BASH_BIN") $(printf %q "$SELF") $(printf '%q ' "${ORIG_ARGS[@]}")"
 fi
 ok "root"
 

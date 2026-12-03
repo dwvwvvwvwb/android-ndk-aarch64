@@ -1,5 +1,18 @@
 # 变更记录
 
+## 2026-12-04（修 su 重启：绝对 bash + 绝对脚本路径）
+
+Termux 里非 root 跑 `deps-termux-chroot.sh`，`su -c "$0 ..."` 有两处会挂：
+
+- `$0` 可能是相对路径（`scripts/deps-termux-chroot.sh`），su 之后 cwd 不保证
+  还在原目录，`/system/bin/sh` 直接报 `No such file or directory`
+- Magisk 的 su 用 `/system/bin/sh` 执行 `-c`，PATH 里没有 `$PREFIX/bin`，
+  只写 `bash` 会得到 `bash: inaccessible or not found`
+
+改成绝对解释器 + 绝对脚本路径，并把 `PREFIX`/`PATH` 显式带过 su —— 丢了
+`PREFIX` 脚本会把自己当成 Debian，走错分支。`termux-chroot-smoke` 17 → 18 项。
+
+
 ## 2026-12-04（SDL3 进训练语料）
 
 上一版说「tiles 不值得为它编 SDL3」，那笔账算错了：`tiles` 本来就要链接
