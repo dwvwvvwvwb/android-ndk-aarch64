@@ -155,6 +155,16 @@ run() {
   if [ "$DRY" = 1 ]; then printf '  $ %s\n' "$*"; else "$@"; fi
 }
 
+# 长时间步骤的输出同时写一份到 $WORK/logs/。Ninja / clang 的警告只在 stderr，
+# 终端滚过去就没了；PGO 这种几小时的构建事后想查「到底报了多少 mismatch」，
+# 没有文件就只能靠回忆。tee 之后仍是普通文本，可以直接 grep。
+run_log() {  # $1=日志名 其余=命令
+  local name=$1; shift
+  if [ "$DRY" = 1 ]; then printf '  $ %s\n' "$*"; return 0; fi
+  mkdir -p "$WORK/logs"
+  "$@" 2>&1 | tee "$WORK/logs/$name.log"
+}
+
 stamped()   { [ -f "$WORK/stamp/$1.done" ]; }
 
 # 训练用的插桩 clang 跑在本机，必须编进本机后端。少了它，CMake 会把
@@ -330,7 +340,7 @@ train_build() {  # $1=轮次
     vp+=("-DCMAKE_C_FLAGS=$vpf")
     vp+=("-DCMAKE_CXX_FLAGS=$vpf")
   fi
-  run cmake -G Ninja -S "$LLVM_SRC/llvm" -B "$b" \
+  run_log train-config cmake -G Ninja -S "$LLVM_SRC/llvm" -B "$b" \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_C_FLAGS_RELEASE="$OPT_FLAGS" -DCMAKE_CXX_FLAGS_RELEASE="$OPT_FLAGS" \
     -DCMAKE_C_COMPILER="$HOST_CC" -DCMAKE_CXX_COMPILER="$HOST_CXX" \
@@ -342,7 +352,7 @@ train_build() {  # $1=轮次
     -DLLVM_INCLUDE_BENCHMARKS=OFF -DLLVM_INCLUDE_DOCS=OFF \
     -DLLVM_BUILD_TESTS=OFF -DCLANG_INCLUDE_TESTS=OFF \
     ${vp[@]+"${vp[@]}"}
-  run cmake --build "$b" -j "$JOBS"
+  run_log train-build cmake --build "$b" -j "$JOBS"
   mark "train-build-r1"
 }
 
@@ -354,6 +364,7 @@ run_workloads() {
   # 不用 %p 是因为 CDDA 一轮就是上万次 clang 调用，%p 会生成上万个几 MB 的
   # profraw，光 merge 就要几十分钟，磁盘也扛不住。
   local pf="$b/profiles/%m.profraw"
+  mkdir -p "$WORK/logs"
   (
     export PATH="$b/bin:$PATH" JOBS LLVM_SRC
     export CLANG="$b/bin/clang" CLANGXX="$b/bin/clang++"
@@ -361,7 +372,8 @@ run_workloads() {
     # （前端与 target 无关，x86_64 那遍已经覆盖了）。
     export LLVM_PROFILE_FILE="$pf" TARGET_TRIPLE SYSROOT GCC_TOOLCHAIN
     bash "$TRAIN"
-  )
+  ) 2>&1 | tee "$WORK/logs/corpus-r$r.log" \
+    || die "第 $r 轮的合成语料失败（日志 $WORK/logs/corpus-r$r.log）"
   if [ "$LLVM_BOOTSTRAP" = 1 ]; then
     (
       export PATH="$b/bin:$PATH" JOBS LLVM_SRC
@@ -373,7 +385,8 @@ run_workloads() {
       bt=$(train_targets)
       export BOOTSTRAP_TARGETS="$bt"
       bash "$BOOTSTRAP_SH"
-    ) || die "第 $r 轮的 LLVM 自举训练失败（目录 $WORK/bootstrap-r$r）"
+    ) 2>&1 | tee "$WORK/logs/bootstrap-r$r.log" \
+      || die "第 $r 轮的 LLVM 自举训练失败（日志 $WORK/logs/bootstrap-r$r.log）"
   fi
   if [ -n "$CDDA_SRC" ]; then
     (
@@ -381,7 +394,8 @@ run_workloads() {
       export CLANG="$b/bin/clang" CLANGXX="$b/bin/clang++"
       export LLVM_PROFILE_FILE="$pf" CDDA_OUT="$WORK/cdda-r$r"
       bash "$CDDA_SH" --src "$CDDA_SRC" --modes "$CDDA_MODES" --jobs "$JOBS"
-    ) || die "第 $r 轮的 CDDA 训练失败（日志在 $WORK/cdda-r$r/）"
+    ) 2>&1 | tee "$WORK/logs/cdda-r$r.log" \
+      || die "第 $r 轮的 CDDA 训练失败（日志 $WORK/logs/cdda-r$r.log，各档日志在 $WORK/cdda-r$r/）"
   fi
 }
 
@@ -438,7 +452,7 @@ merge_profiles() {  # $1=轮次 $2=force（追加语料时重算）
     ls "$b"/profiles/*.profraw >/dev/null 2>&1 \
       || die "第 $r 轮没有产出任何 .profraw：训练脚本可能根本没调用插桩 clang"
   }
-  run "$b/bin/llvm-profdata" merge -o "$out" "$b"/profiles/*.profraw
+  run_log "merge-r$r" "$b/bin/llvm-profdata" merge -o "$out" "$b"/profiles/*.profraw
   [ "$DRY" = 1 ] || [ -s "$out" ] || die "合并结果为空: $out"
   mark "profdata-r$1"
 }
@@ -481,7 +495,7 @@ final_build() {
     tc+=("-DCMAKE_C_FLAGS=$extra")
     tc+=("-DCMAKE_CXX_FLAGS=$extra")
   fi
-  run cmake -G Ninja -S "$LLVM_SRC/llvm" -B "$fbuild" \
+  run_log final-config cmake -G Ninja -S "$LLVM_SRC/llvm" -B "$fbuild" \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
     -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
@@ -509,7 +523,7 @@ final_build() {
     -DCLANG_VENDOR="${CLANG_VENDOR:-Android NDK r28b aarch64 repack}" \
     -DLLVM_VERSION_SUFFIX="" \
     ${tc[@]+"${tc[@]}"}
-  run cmake --build "$fbuild" --target install -j "$JOBS"
+  run_log final-build cmake --build "$fbuild" --target install -j "$JOBS"
   mark final-pgo
   say "产物: $fout"
   echo "下一步: scripts/makedk.sh <官方NDK> $fout out/android-ndk-r28b"
@@ -570,6 +584,9 @@ status() {
   done
   if [ "$total" -gt 0 ]; then
     printf '  合计占用 %sMB（scripts/pgo.sh prune 可清中间目录）\n' "$total"
+  fi
+  if [ -d "$WORK/logs" ]; then
+    echo "  日志: $WORK/logs/（train-config / train-build / corpus / bootstrap / cdda / merge / final-*）"
   fi
   return 0
 }

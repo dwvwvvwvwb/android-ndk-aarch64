@@ -1,5 +1,14 @@
 # 变更记录
 
+## 2026-12-03（长步骤的日志落到 pgo-work/logs/）
+
+- 构建警告只在 stderr，终端滚过去就没了。想事后查「到底报了多少 hash
+  mismatch」时才发现没有文件可 grep。现在 `train-config` / `train-build` /
+  `corpus-rN` / `bootstrap-rN` / `cdda-rN` / `merge-rN` / `final-config` /
+  `final-build` 都会同时写一份到 `$WORK/logs/`，失败提示直接给出日志路径。
+- `status` 会打印日志目录位置；`prune` 不动 logs（体积很小，留着有用）。
+- `tests/pgo-smoke.sh` 加 1 项，共 45 项。
+
 ## 2026-12-03（清掉 CMake 黄字，给 mismatch 警告一个开关）
 
 - `final_build` 不再传 `CLANG_BUILD_TESTS`、`LLVM_ENABLE_TERMINFO`：19.x 的

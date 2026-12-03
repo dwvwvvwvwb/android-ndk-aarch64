@@ -210,6 +210,9 @@ scripts/pgo.sh status                     # 看进度；顺带列出各目录占
 scripts/pgo.sh prune                      # 磁盘紧张时删中间构建目录
 ```
 
+每个长步骤的输出都会另存一份到 `pgo-work/logs/`（`train-build.log`、
+`final-build.log` 等），构建刷了几千行警告也能事后 `grep`。
+
 路径不用 export：`LLVM_SRC` 会在仓库同级和 `~` 下找，`SYSROOT` /
 `GCC_TOOLCHAIN` 从 `~/toolchains/aarch64-linux-musl-cross` 或
 `/opt/aarch64-linux-musl-cross` 推，CDDA 和 NDK 也是探测到才加。默认参数就是

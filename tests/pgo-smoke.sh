@@ -188,6 +188,7 @@ check "训练与最终用同一套优化级别（-O3 -DNDEBUG 各一次）" \
 check "不再传 CLANG_BUILD_TESTS / LLVM_ENABLE_TERMINFO" \
   "! grep -qE 'CLANG_BUILD_TESTS|LLVM_ENABLE_TERMINFO' \"$FAKE_LOG\""
 check "默认不关 hash mismatch 警告"                "! grep -q 'Wno-backend-plugin' \"$T/final.log\""
+check "训练与最终构建都留了日志文件"              "[ -f \"$WORK/logs/train-build.log\" ] && [ -f \"$WORK/logs/final-build.log\" ]"
 
 say "续跑与 dry-run"
 before=$(wc -l < "$FAKE_LOG")
