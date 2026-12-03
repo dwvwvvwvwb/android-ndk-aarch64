@@ -1,5 +1,18 @@
 # 变更记录
 
+## 2026-12-03（WORK 丢失的那次「profdata 一个都没有」）
+
+- 关掉终端重开后 `WORK` 回落到 `$ROOT/pgo-work`，而训练产物在
+  `~/pgo-work`，于是 `build` 报「一个 profdata 都没有 —— 训练阶段没跑到
+  merge」，看着像训练白跑了，其实数据在另一个目录。
+- `WORK` 现在也自动发现：仓库下没有 stamp/profdata 时，会认
+  `~/pgo-work`、`~/.pgo-work`。判据是「有 stamp/ 或 profdata/」，不是目录存在
+  —— 空目录是刚建出来的，不能当数据。
+- `build` 找不到 profdata 时会扫描这几个候选位置，直接把
+  `WORK=<那个目录> scripts/pgo.sh build --rounds N` 打出来，不再让人以为
+  训练挂了。`config` 会标注 WORK 来自环境变量还是探测。
+- `tests/pgo-smoke.sh` 仍 45 项（测试显式指定 WORK，不走探测）。
+
 ## 2026-12-03（长步骤的日志落到 pgo-work/logs/）
 
 - 构建警告只在 stderr，终端滚过去就没了。想事后查「到底报了多少 hash

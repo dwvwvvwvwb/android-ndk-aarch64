@@ -62,7 +62,7 @@ PROG=$(basename "$0")
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 
 # 记下哪些参数是用户显式传进来的，config 子命令好标来源
-_ENV_KEYS=" $(env | sed -n 's/^\(LLVM_SRC\|TARGETS\|TARGET_TRIPLE\|SYSROOT\|GCC_TOOLCHAIN\|MUSL_ROOT\|CDDA_SRC\|CDDA_MODES\|ANDROID_NDK_HOME\|LLVM_BOOTSTRAP\|VP_COUNTERS\)=.*/\1/p' | tr '\n' ' ') "
+_ENV_KEYS=" $(env | sed -n 's/^\(LLVM_SRC\|TARGETS\|TARGET_TRIPLE\|SYSROOT\|GCC_TOOLCHAIN\|MUSL_ROOT\|CDDA_SRC\|CDDA_MODES\|ANDROID_NDK_HOME\|LLVM_BOOTSTRAP\|VP_COUNTERS\|OPT_FLAGS\|PGO_WARN_MISMATCH\|WORK\)=.*/\1/p' | tr '\n' ' ') "
 src_of() { case "$_ENV_KEYS" in *" $1 "*) echo 环境变量 ;; *) echo 默认/探测 ;; esac; }
 
 # ---------------------------------------------------------------- 默认参数
@@ -115,6 +115,31 @@ detect_ndk() {
   return 1
 }
 
+# 工作目录：默认在仓库下，但也认 ~/pgo-work。很多人（包括本仓库的
+# 磁盘建议）会把 WORK 指到家目录或大分区，终端重开后忘了 export，脚本就
+# 跑到一个空目录里，然后报「一个 profdata 都没有」——数据其实在别处。
+looks_like_work() {
+  [ -n "$1" ] && [ -d "$1" ] && { [ -d "$1/stamp" ] || [ -d "$1/profdata" ]; }
+}
+detect_work() {
+  local c
+  if looks_like_work "$ROOT/pgo-work"; then echo "$ROOT/pgo-work"; return; fi
+  for c in "$HOME/pgo-work" "$HOME/.pgo-work"; do
+    if looks_like_work "$c"; then echo "$c"; return; fi
+  done
+  echo "$ROOT/pgo-work"
+}
+# 找出「别的目录里其实有 profile」，用于在 build 找不到 profdata 时给指路
+other_works() {
+  local c
+  for c in "$ROOT/pgo-work" "$HOME/pgo-work" "$HOME/.pgo-work"; do
+    [ "$c" = "$WORK" ] && continue
+    [ -d "$c/profdata" ] || continue
+    ls "$c"/profdata/*.profdata >/dev/null 2>&1 || continue
+    echo "$c"
+  done
+}
+
 MUSL_ROOT=${MUSL_ROOT:-$(detect_musl_root || true)}
 
 # 用 ${VAR-default}（没有冒号）区分「没设」和「设成空」：设成空 = 明确不要
@@ -138,7 +163,7 @@ LLVM_BOOTSTRAP=${LLVM_BOOTSTRAP-1}
 # profile 不用重跑，只重跑最终构建。
 OPT_FLAGS=${OPT_FLAGS-"-O3 -DNDEBUG"}
 
-WORK=${WORK:-$ROOT/pgo-work}
+WORK=${WORK-$(detect_work)}
 JOBS=${JOBS:-$(nproc 2>/dev/null || echo 4)}
 TRAIN=${TRAIN:-$ROOT/training/corpus.sh}
 CDDA_SH=${CDDA_SH:-$ROOT/training/cdda.sh}
@@ -532,7 +557,7 @@ final_build() {
 # 打印本次实际生效的参数。新终端里先跑这个，确认路径都对得上再开两小时的构建。
 config() {
   local f
-  printf '工作目录      %s\n' "$WORK"
+  printf '工作目录      %s（%s）\n' "$WORK" "$(src_of WORK)"
   printf '并行度        %s\n' "$JOBS"
   echo
   printf '训练编译器    %s / %s\n' "$HOST_CC" "$HOST_CXX"
@@ -674,11 +699,21 @@ case $CMD in
     mkdir -p "$WORK"
     pd=$(profdata_of "$ROUNDS")
     if [ "$DRY" = 0 ] && [ ! -f "$pd" ]; then
-      echo "找不到 $pd。现有的 profdata：" >&2
+      echo "找不到 $pd" >&2
       if ls "$WORK"/profdata/*.profdata >/dev/null 2>&1; then
+        echo "当前 WORK 下现有的 profdata：" >&2
         ls -1 "$WORK"/profdata/*.profdata | sed 's/^/  /' >&2
+        echo "（round 号对不上？用 --rounds N 指定实际轮次）" >&2
       else
-        echo "  （一个都没有 —— 训练阶段没跑到 merge，通常是插桩构建先挂了）" >&2
+        ow=$(other_works)
+        if [ -n "$ow" ]; then
+          echo "当前 WORK（$WORK）下没有，但 $ow 里有：" >&2
+          ls -1 "$ow"/profdata/*.profdata | sed 's/^/  /' >&2
+          echo >&2
+          die "数据在别的目录（多半是终端重开后 WORK 丢了）：
+       WORK=$ow scripts/pgo.sh build --rounds $ROUNDS"
+        fi
+        echo "（$WORK 下一个都没有 —— 训练阶段没跑到 merge，通常是插桩构建先挂了）" >&2
       fi
       die "先跑 scripts/pgo.sh round --rounds $ROUNDS"
     fi
