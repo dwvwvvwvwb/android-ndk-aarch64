@@ -1,5 +1,29 @@
 # 变更记录
 
+## 2026-12-04（容器后端自动装：顺序才是关键）
+
+「原来不是自动的吗」——不是，之前只报错 + 给装法。这轮补上，但有个硬约束：
+
+`pkg` / `pip` 属于 Termux 这个 app，`su` 之后 uid 是 root，`pkg` 直接拒绝
+（"This program can only be run as the Termux app user"），pip 装的东西也不
+落在 `$PREFIX` 里。所以自动装必须排在 su 重启**之前**，这是顺序问题，不是权限
+问题。上一版把后端检测放在 su 之后，从结构上就不可能自动装。
+
+- 新增 `ensure_backend()`，在 Termux 用户身份下跑：
+  - 已有 chroot-distro / `/system/bin/chroot-distro` / proot-distro → 什么都不做
+  - 没有就 `pkg install -y python` + `pip install chroot-distro`
+    （自动判断 pip 认不认 `--break-system-packages`，`PIP_INDEX=` 可换源）
+  - 只在 `--install` 模式装；`--check` 只提示
+- `NO_AUTO_BACKEND=1` 关掉自动装
+- 后端探测补 `$PREFIX/bin/chroot-distro`：root 的 PATH 不一定含 `$PREFIX/bin`
+- su 重启多带 `LD_LIBRARY_PATH=$PREFIX/lib`：pip 版 chroot-distro 是 python
+  脚本，root 下去跑 Termux 的 python 偶尔找不到 libc++/libssl
+- 报错分开两种：在 su 里 → 让用户退出去重跑；已退出去还是失败 → 指向网络，
+  给 `PIP_INDEX` 和 Docker Hub 镜像写法
+- `FAKE_UID` 只给冒烟测试用（沙箱本身是 root，没法真的切用户）
+- `termux-chroot-smoke` 18 → 24 项
+
+
 ## 2026-12-04（修 su 重启：绝对 bash + 绝对脚本路径）
 
 Termux 里非 root 跑 `deps-termux-chroot.sh`，`su -c "$0 ..."` 有两处会挂：

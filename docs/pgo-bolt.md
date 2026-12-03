@@ -245,6 +245,8 @@ flag，做完一次可以一直复用。
 
 ```sh
 # 0) Termux + root：建容器（优先 chroot-distro，没有才用 proot-distro）
+#    没有容器后端时，脚本会先以 Termux 用户身份 pip 装 chroot-distro，再 su 提权 ——
+#    顺序是必须的：pkg / pip 在 su 里跑不了。不想让它自动装就 NO_AUTO_BACKEND=1。
 scripts/deps-termux-chroot.sh --install
 scripts/deps-termux-chroot.sh --enter
 

@@ -22,6 +22,7 @@
 #       落到 /system/bin/chroot-distro，另需 osm0sis 的 BusyBox-NDK 模块
 #     - sabamdarif/chroot-distro（新版）：pip 包，Termux 里
 #       `pkg install python && pip install chroot-distro --break-system-packages`
+#       没有后端时脚本会自己装这一份（--install 模式），见 ensure_backend
 #     - 各种 fork（含 -suse 分支），只要命令在 PATH 里就能用
 #   `list` 的输出格式三家都不一样，所以安装与否不靠输出文本判断，见 cd_installed。
 #
@@ -37,6 +38,8 @@
 #   LLVM_APT=<url>      clang-19 的 apt 源根（默认 https://apt.llvm.org）
 #   LLVM_APT_KEY=<url>  该源的签名 key（默认官方，镜像站通常不镜像 key）
 #   MUSL_DIR=<目录>     musl 工具链位置，默认 ~/toolchains/aarch64-linux-musl-cross
+#   PIP_INDEX=<url>     自动装 chroot-distro 时用的 pip 源（国内换 cernet）
+#   NO_AUTO_BACKEND=1   没有容器后端时不自动 pip 装，只报错
 set -euo pipefail
 
 PROG=$(basename "$0")
@@ -52,6 +55,8 @@ LLVM_APT_KEY=${LLVM_APT_KEY:-https://apt.llvm.org/llvm-snapshot.gpg.key}
 ROOTFS=${ROOTFS:-${PREFIX:-}/var/lib/proot-distro/installed-rootfs/debian}
 # 只为了让冒烟测试能模拟「既不是 Termux 也不是 Debian」
 DEB_FILE=${DEB_FILE:-/etc/debian_version}
+# 同理，模拟 root / 非 root（沙箱里跑测试本身就是 root，没法真的切换）
+MYUID=${FAKE_UID:-$(id -u)}
 ORIG_ARGS=("$@")
 
 usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; }
@@ -202,7 +207,7 @@ if [ -f "$DEB_FILE" ] && [ -z "${PREFIX:-}" ]; then
     aarch64 | arm64) ok "架构 aarch64" ;;
     *) warn "架构是 $(uname -m)，不是 aarch64 —— 采出来的 profile 用不上" ;;
   esac
-  if [ "$(id -u)" != 0 ]; then
+  if [ "$MYUID" != 0 ]; then
     command -v sudo >/dev/null 2>&1 || die "需要 root（chroot-distro login 默认就是 root）"
     echo "  用 sudo 重启自己…"
     exec sudo bash "$0" "${ORIG_ARGS[@]}"
@@ -239,8 +244,55 @@ case $(uname -m) in
   *) die "架构是 $(uname -m)。本脚本只服务 aarch64" ;;
 esac
 
+# 后端要在「还是 Termux 应用用户」时装：pkg 和 pip 都属于 Termux 这个 app，
+# su 之后 uid 变成 root，pkg 会直接拒绝（"This program can only be run as
+# the Termux app user"），pip 装出来的东西也不在 $PREFIX 里。所以这一段必须
+# 排在 su 重启之前 —— 这是个顺序问题，不是有没有权限的问题。
+ensure_backend() {
+  command -v chroot-distro >/dev/null 2>&1 && return 0
+  [ -x "$PREFIX/bin/chroot-distro" ] && return 0
+  [ -x /system/bin/chroot-distro ] && return 0
+  command -v proot-distro >/dev/null 2>&1 && return 0
+
+  if [ "${NO_AUTO_BACKEND:-0}" = 1 ]; then
+    warn "没有容器后端；NO_AUTO_BACKEND=1，不自动装"
+    return 0
+  fi
+  if [ "$MODE" != install ]; then
+    echo "  没有容器后端。--install 时会自动装 pip 版 chroot-distro"
+    return 0
+  fi
+  command -v pkg >/dev/null 2>&1 || { warn "没有 pkg，跳过自动装后端"; return 0; }
+  command -v pip >/dev/null 2>&1 || {
+    echo "  装 python（pip 版 chroot-distro 要用）…"
+    pkg install -y python >/dev/null 2>&1 || { warn "pkg install python 失败"; return 0; }
+  }
+  if ! command -v pip >/dev/null 2>&1; then
+    warn "python 装上了但找不到 pip，跳过自动装后端"
+    return 0
+  fi
+
+  say "容器后端（没有，自动装 pip 版 chroot-distro）"
+  local idx=() pkgs=()
+  [ -n "${PIP_INDEX:-}" ] && idx=(-i "$PIP_INDEX")
+  # 新版 pip 要求显式承认「我在动系统 python」，老 pip 不认识这个参数。
+  pip install --help 2>/dev/null | grep -q -- --break-system-packages &&
+    pkgs=(--break-system-packages)
+  echo "  装 chroot-distro…"
+  pip install "${idx[@]}" "${pkgs[@]}" chroot-distro 2>&1 | tail -4 || true
+  hash -r 2>/dev/null || true
+  if command -v chroot-distro >/dev/null 2>&1 || [ -x "$PREFIX/bin/chroot-distro" ]; then
+    ok "chroot-distro（pip 版，$PREFIX/bin/chroot-distro）"
+    return 0
+  fi
+  warn "pip 装完还是找不到 chroot-distro"
+  return 1
+}
+
+ensure_backend || true
+
 # 有 root 才能 chroot；Termux 默认普通用户，先把自己重启成 root
-if [ "$(id -u)" != 0 ]; then
+if [ "$MYUID" != 0 ]; then
   command -v su >/dev/null 2>&1 || die "没有 su（Magisk/KernelSU 授权了吗？）"
   echo "  需要 root，正在用 su 重启自己（Magisk 会弹窗，点允许）…"
   # 两个坑：
@@ -250,17 +302,19 @@ if [ "$(id -u)" != 0 ]; then
   #      $PREFIX/bin，只写 `bash` 会得到 "bash: inaccessible or not found"。
   # 所以解释器和脚本都钉成绝对路径；PREFIX/PATH 也得显式带过去 —— su 会清
   # 环境，丢了 PREFIX 脚本会把自己当成 Debian，走错分支。
+  # LD_LIBRARY_PATH 是给 pip 版 chroot-distro 准备的：它是个 python 脚本，
+  # root 下去跑 Termux 的 python，偶尔会因为找不到 Termux 的 libc++/libssl 挂。
   SELF=$(cd "$(dirname "$0")" >/dev/null 2>&1 && pwd)/$(basename "$0")
   BASH_BIN=$(command -v bash 2>/dev/null || true)
   [ -n "$BASH_BIN" ] || BASH_BIN=$PREFIX/bin/bash
   ROOT_PATH="$PREFIX/bin:/system/bin:/system/xbin:/sbin:/usr/bin:/bin"
-  exec su -c "PREFIX=$(printf %q "$PREFIX") PATH=$(printf %q "$ROOT_PATH") $(printf %q "$BASH_BIN") $(printf %q "$SELF") $(printf '%q ' "${ORIG_ARGS[@]}")"
+  exec su -c "PREFIX=$(printf %q "$PREFIX") PATH=$(printf %q "$ROOT_PATH") LD_LIBRARY_PATH=$(printf %q "$PREFIX/lib") $(printf %q "$BASH_BIN") $(printf %q "$SELF") $(printf '%q ' "${ORIG_ARGS[@]}")"
 fi
 ok "root"
 
 # ---- 后端选择
 BACKEND=""
-if command -v chroot-distro >/dev/null 2>&1; then
+if command -v chroot-distro >/dev/null 2>&1 || [ -x "$PREFIX/bin/chroot-distro" ]; then
   BACKEND=chroot-distro
 elif [ -x /system/bin/chroot-distro ]; then
   BACKEND=chroot-raw
@@ -283,7 +337,16 @@ if [ -z "$BACKEND" ] && command -v termux-chroot >/dev/null 2>&1; then
      只能把 /usr /etc 指向 \$PREFIX，装不了 Debian，也换不了 glibc/musl，不适用"
 fi
 
-cd_run() { if [ "$BACKEND" = chroot-distro ]; then chroot-distro "$@"; else /system/bin/chroot-distro "$@"; fi; }
+# $PREFIX/bin 不一定在 root 的 PATH 里（取决于 su 怎么带环境），直接调绝对路径
+cd_run() {
+  if [ "$BACKEND" = chroot-distro ]; then
+    if command -v chroot-distro >/dev/null 2>&1; then chroot-distro "$@"
+    else "$PREFIX/bin/chroot-distro" "$@"
+    fi
+  else
+    /system/bin/chroot-distro "$@"
+  fi
+}
 
 # 判「装没装」不能只看 list 的文本：Magisk 模块版输出
 #   debian   [installed]   Debian 12
@@ -314,7 +377,10 @@ if [ "$BACKEND" = chroot-distro ] || [ "$BACKEND" = chroot-raw ]; then
         echo "  安装 $CD_IMAGE（下载 rootfs，几分钟）"
         if ! cd_run install "$CD_IMAGE"; then
           cd_installed ||
-            die "chroot-distro install $CD_IMAGE 失败。Magisk 模块版用 CD_NAME=debian，pip 版认 docker 名，可试 CD_IMAGE=debian:12"
+            die "chroot-distro install $CD_IMAGE 失败。
+  名字不对：Magisk 模块版用 CD_NAME=debian，pip 版认 docker 名，可试 CD_IMAGE=debian:12
+  网络问题：pip 版是从 Docker Hub 拉的，国内经常拉不动 —— 换成能通的镜像源，
+            或者改用 Magisk 模块版（支持本地 rootfs tar）"
           warn "install 返回非零，但容器已经在了，继续"
         fi
       fi
@@ -402,14 +468,25 @@ if [ "$BACKEND" = proot-distro ]; then
   exit 0
 fi
 
-die "没有可用的容器后端。装一个：
-  chroot-distro（推荐，内核 chroot，原生速度），两种都有：
-    a) Magisk 模块版：刷 Magisk-Modules-Alt-Repo/chroot-distro 的 zip，
-       并刷 osm0sis 的 BusyBox-NDK（要 v1.36.1，v1.32.1 有 bug）。
-       落到 /system/bin/chroot-distro，再建 \$PREFIX/bin 包装：
-         printf '#!/data/data/com.termux/files/usr/bin/bash\nexec su -c \"/system/bin/chroot-distro \$*\"\n' > \$PREFIX/bin/chroot-distro
-         chmod +x \$PREFIX/bin/chroot-distro
-    b) pip 版（不是 Magisk 模块，只要 root）：
-         pkg install -y python
-         pip install chroot-distro --break-system-packages
-  proot-distro（免 root，慢好几倍）：pkg install proot-distro"
+# 走到这里说明后端还是没有。两种情况分开说：
+#   - 现在在 root（su 里）：pkg / pip 根本跑不了，说清楚要退出去重跑；
+#   - 已经在 Termux 用户下：那就是刚才的 pip 装失败了，多半是网络。
+if [ "$(id -u)" = 0 ]; then
+  die "没有可用的容器后端。
+  现在是 root，pkg / pip 在这里跑不了 —— 自动装必须在 Termux 用户下做。
+  退出 root（exit），然后：
+    cd ~/repo && scripts/deps-termux-chroot.sh --install
+  国内网络建议顺手换 pip 源：
+    PIP_INDEX=https://mirrors.cernet.edu.cn/pypi/web/simple scripts/deps-termux-chroot.sh --install
+  pip 路线不通就上 Magisk 模块（只能刷 zip，脚本装不了）：
+    刷 Magisk-Modules-Alt-Repo/chroot-distro 和 osm0sis 的 BusyBox-NDK（要 v1.36.1）
+    落到 /system/bin/chroot-distro 后建 \$PREFIX/bin 包装：
+      printf '#!/data/data/com.termux/files/usr/bin/bash\nexec su -c \"/system/bin/chroot-distro \$*\"\n' > \$PREFIX/bin/chroot-distro && chmod +x \$PREFIX/bin/chroot-distro
+  或者免 root 的 proot-distro：pkg install proot-distro（慢好几倍）"
+fi
+die "没有可用的容器后端，自动装也没成功（看上面的 pip 输出，多半是网络）。
+  手动重试（国内换源）：
+    pkg install -y python
+    pip install -i https://mirrors.cernet.edu.cn/pypi/web/simple chroot-distro --break-system-packages
+  或者：pkg install proot-distro（免 root，慢好几倍）
+  不想让脚本动 pkg/pip：NO_AUTO_BACKEND=1"

@@ -60,10 +60,31 @@ printf '#!/bin/sh\necho fake\n' > "$T/pdbin/proot-distro" && chmod +x "$T/pdbin/
 check "报出缺 rootfs"                "grep -q '\\[缺\\]' \"$T/pd.log\""
 check "提醒 --install 会下"          "grep -q '\\-\\-install 会下' \"$T/pd.log\""
 
-say "假 Termux + aarch64 + 什么后端都没有"
+say "假 Termux + aarch64 + 什么后端都没有（在 root 下，即 su 里）"
 ( PATH="$T/empty:$T/fb:$PATH" PREFIX="$T/prefix" "$S" > "$T/nb.log" 2>&1 ) && bad "没有后端却通过了"
-check "给出 Magisk 模块版的装法"    "grep -q 'Magisk 模块版' \"$T/nb.log\""
-check "给出 pip 版的装法"            "grep -q 'pip install chroot-distro' \"$T/nb.log\""
+check "点明 pkg/pip 在 su 里跑不了"  "grep -q 'pkg / pip 在这里跑不了' \"$T/nb.log\""
+check "让用户退出 root 重跑"        "grep -q '退出 root' \"$T/nb.log\""
+check "给出 Magisk 模块版的装法"    "grep -q 'Magisk 模块' \"$T/nb.log\""
+
+say "假 Termux + 没有后端 + 普通用户（自动装 pip 版）"
+# 用独立的 prefix：pip 会在里面落一个 chroot-distro，别污染后面的用例
+mkdir -p "$T/prefix2/bin" "$T/tools"
+printf '#!/bin/sh\necho "PKG: $*"\n' > "$T/tools/pkg"
+printf '#!/bin/sh\necho "FAKE-SU: $*"\n' > "$T/tools/su"
+cat > "$T/tools/pip" <<'PIP'
+#!/bin/sh
+if [ "$1" = install ] && [ "$2" = "--help" ]; then echo "  --break-system-packages"; exit 0; fi
+echo "PIP: $*"
+printf '#!/bin/sh\necho fake\n' > "$PREFIX/bin/chroot-distro"
+chmod +x "$PREFIX/bin/chroot-distro"
+PIP
+chmod +x "$T/tools/pkg" "$T/tools/su" "$T/tools/pip"
+( PATH="$T/tools:$T/fb:$T/empty2:$PATH" PREFIX="$T/prefix2" FAKE_UID=1000 "$S" --install > "$T/auto.log" 2>&1 ) || true
+check "自动 pip 装 chroot-distro"     "grep -q 'PIP: install --break-system-packages chroot-distro' \"$T/auto.log\""
+check "装完就认到后端"               "grep -q 'pip 版' \"$T/auto.log\""
+check "之后再 su 重启"               "grep -q '正在用 su 重启' \"$T/auto.log\""
+check "su 带过 LD_LIBRARY_PATH"      "grep -q 'LD_LIBRARY_PATH=' \"$T/auto.log\""
+check "自动装前不碰 pkg（已有 pip）"  "! grep -q 'PKG: install -y python' \"$T/auto.log\""
 
 say "假 Termux + aarch64 + 只有 termux-chroot（proot 的假 chroot）"
 mkdir -p "$T/tcbin"

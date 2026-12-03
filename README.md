@@ -274,22 +274,25 @@ PGO 峰值：只编 LLVM 约 30~45GB，加全语料 80~100GB。构建目录默�
 插桩 clang 本身就是 aarch64 二进制，哈希全部对上：
 
 ```sh
-# ---- Termux 里（root）----
+# ---- Termux 里（普通用户，别先 su）----
 # 1) 换源（可选，国内）
 sed -i 's@^\(deb.*stable main\)$@#\1\ndeb https://mirrors.cernet.edu.cn/termux/apt/termux-main stable main@' \
   $PREFIX/etc/apt/sources.list
 pkg update -y && pkg upgrade -y
-pkg install -y python mount-utils git
+pkg install -y git mount-utils
 
-# 2) 装 chroot-distro（pip 版，不是 Magisk 模块）
-pip config set global.index-url https://mirrors.cernet.edu.cn/pypi/web/simple
-pip install chroot-distro --break-system-packages
+git clone <本仓库地址> ~/repo && cd ~/repo
 
-# 3) 建容器。默认会从 Docker Hub 拉，国内基本拉不动，用镜像站 + -n 指定容器名
-chroot-distro install -n debian docker.m.daocloud.io/library/debian:12
+# 2) 一条命令：没有容器后端时先 pip 装 chroot-distro，再 su 提权建容器、装依赖。
+#    顺序不能反 —— pkg / pip 是 Termux 应用的东西，su 之后跑不了。
+PIP_INDEX=https://mirrors.cernet.edu.cn/pypi/web/simple \
+  scripts/deps-termux-chroot.sh --install
+
+# 容器 install 卡在拉 Docker Hub 时，换镜像源：
+#   CD_IMAGE=docker.m.daocloud.io/library/debian:12 scripts/deps-termux-chroot.sh --install
 
 # ---- 进容器，之后都在 Debian 里 ----
-chroot-distro login debian
+scripts/deps-termux-chroot.sh --enter
 apt update && apt install -y git
 git clone <本仓库地址> /root/repo
 
