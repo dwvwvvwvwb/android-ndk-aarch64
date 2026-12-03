@@ -165,6 +165,7 @@ check "BUILD-INFO 里含 Pkg.Revision"     "grep -q '28.1.13356709' \"$OUT/BUILD
 say "输出目录保护"
 check "拒绝把输出目录设为 /"             "! ( cd \"$ROOT\" && PACKAGE=0 scripts/makedk.sh \"$NDK\" \"$LLVM\" / >/dev/null 2>&1 )"
 check "拒绝输出目录等于输入 NDK"          "! ( cd \"$ROOT\" && PACKAGE=0 scripts/makedk.sh \"$NDK\" \"$LLVM\" \"$NDK\" >/dev/null 2>&1 )"
+check "拒绝输出目录落在输入 NDK 里面"     "! ( cd \"$ROOT\" && PACKAGE=0 scripts/makedk.sh \"$NDK\" \"$LLVM\" \"$NDK/out\" >/dev/null 2>&1 )"
 # 回归：曾经写成 case /\|\"\$HOME\"\|\"\$HOME\"/*)，把正常用法（输出到 ~/.../out/）也拒了
 check "允许输出到 \$HOME 子目录"          "( cd \"$ROOT\" && PACKAGE=0 scripts/makedk.sh \"$NDK\" \"$LLVM\" \"$HOME/.makedk-smoke-out\" >/dev/null 2>&1 ); rc=\$?; rm -rf \"\$HOME/.makedk-smoke-out\"; [ \$rc = 0 ]"
 check "拒绝把输出目录设为 \$HOME"          "! ( cd \"$ROOT\" && PACKAGE=0 scripts/makedk.sh \"$NDK\" \"$LLVM\" \"\$HOME\" >/dev/null 2>&1 )"

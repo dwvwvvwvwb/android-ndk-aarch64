@@ -61,6 +61,7 @@ esac
 case "$REPO" in "$DST"/*) die "输出目录 $DST 包含了仓库本身" ;; esac
 [ "$DST" != "$SRC" ] && [ "$DST" != "$INST" ] || die "输出目录不能与输入目录相同"
 case "$SRC"  in "$DST"/*) die "输出目录 $DST 包含了输入 NDK $SRC" ;; esac
+case "$DST"  in "$SRC"/*) die "输出目录 $DST 在输入 NDK 里面（cp -a 会把骨架复制进它自己）" ;; esac
 case "$INST" in "$DST"/*) die "输出目录 $DST 包含了 LLVM 安装目录 $INST" ;; esac
 
 # ---------------------------------------------------------------- ELF 工具
