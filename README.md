@@ -280,6 +280,11 @@ PROFILE_FROM=/path/round-1.profdata scripts/pgo.sh build
 不是模块）。容器名不是 `debian` 时用 `CD_NAME=` 指定，pip 版要 docker 语法时用
 `CD_IMAGE=debian:12`。
 
+注意 `pkg install chroot-distro` **不存在**——官方 main 仓库和 `root-repo` 里都没有
+（会报 `Unable to locate package`）。`pkg` 能装的是 `proot-distro`，以及 `proot` 包
+自带的 `termux-chroot` 命令：后者是假 chroot，只把 `/usr`、`/etc` 重定向到 `$PREFIX`，
+装不了发行版，也换不了 glibc/musl，跟 chroot-distro 不是一回事。
+
 前置三条缺一不可：同一份 llvm-project commit、同版本 clang、同一套 sysroot 与
 `OPT_FLAGS`/`TARGETS`。手机侧注意散热、`JOBS` 压到 4、留 20GB 空间。
 

@@ -246,6 +246,13 @@ case $BACKEND in
   *) no "既没有 chroot-distro 也没有 proot-distro" ;;
 esac
 
+# 防呆：termux-chroot 是 proot 包里的假 chroot（把 /usr 等重定向到 $PREFIX），
+# 不是 chroot-distro。它装不了发行版，也改不了 triple，别拿它当替代品。
+if [ -z "$BACKEND" ] && command -v termux-chroot >/dev/null 2>&1; then
+  warn "你有 termux-chroot（来自 proot 包）：那是给 Termux 自身程序用的假 chroot，
+     只能把 /usr /etc 指向 \$PREFIX，装不了 Debian，也换不了 glibc/musl，不适用"
+fi
+
 cd_run() { if [ "$BACKEND" = chroot-distro ]; then chroot-distro "$@"; else /system/bin/chroot-distro "$@"; fi; }
 
 # 判「装没装」不能只看 list 的文本：Magisk 模块版输出

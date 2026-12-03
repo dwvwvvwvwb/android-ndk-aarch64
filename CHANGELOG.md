@@ -1,5 +1,14 @@
 # 变更记录
 
+## 2026-12-03（`pkg install chroot-distro` 并不存在）
+
+- 官方 main 仓库无此包（对照 `proot-distro` 正常），`termux-root-packages` 的
+  60 多个包列表里也没有，`pkg install chroot-distro` 只会报 Unable to locate package
+- `pkg` 能装的相关东西是 `proot-distro` 和 `proot` 包自带的 `termux-chroot`
+  （假 chroot，只重定向 $PREFIX，装不了发行版）
+- 脚本在「只有 termux-chroot、没有容器后端」时明确点一句，避免拿它当替代品
+- README 补上这条，测试 15 项
+
 ## 2026-12-03（chroot-distro 三种同名实现都认）
 
 上一版把 chroot-distro 一律说成「Magisk 模块」，不准确：同名项目至少三个，

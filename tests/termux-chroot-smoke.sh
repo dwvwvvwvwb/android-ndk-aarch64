@@ -64,6 +64,13 @@ say "假 Termux + aarch64 + 什么后端都没有"
 check "给出 Magisk 模块版的装法"    "grep -q 'Magisk 模块版' \"$T/nb.log\""
 check "给出 pip 版的装法"            "grep -q 'pip install chroot-distro' \"$T/nb.log\""
 
+say "假 Termux + aarch64 + 只有 termux-chroot（proot 的假 chroot）"
+mkdir -p "$T/tcbin"
+printf '#!/bin/sh\necho fake\n' > "$T/tcbin/termux-chroot" && chmod +x "$T/tcbin/termux-chroot"
+( PATH="$T/tcbin:$T/fb:$PATH" PREFIX="$T/prefix" "$S" > "$T/tc.log" 2>&1 ) \
+  && bad "只有 termux-chroot 时检查模式却返回 0"
+check "点明 termux-chroot 不是容器后端" "grep -q '假 chroot' \"$T/tc.log\""
+
 say "参数与帮助"
 ( "$S" --help >/dev/null 2>&1 ) || bad "--help 非零退出"
 ( "$S" --bogus > "$T/bogus.log" 2>&1 ) && bad "未知参数却通过了"
