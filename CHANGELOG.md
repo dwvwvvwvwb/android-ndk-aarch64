@@ -1,5 +1,18 @@
 # 变更记录
 
+## 2026-12-04（lld 探测改成真编译；三种构建统一 Release + 断言关）
+
+`-fuse-ld=lld` 在 CMake 里报错时，`llvm-bootstrap.sh` 只看了 `command -v ld.lld`：
+只装 `lld-19` 时命令叫 `ld.lld-19`，`ld.lld` 这个链接位不一定有；反过来链接位
+建了、包没装全，CMake 也会一路跑到 `HandleLLVMOptions.cmake:396` 才炸。改成编
+一个最小程序探一次，不行就退回系统默认 linker，不让自举整个卡死。
+
+顺手把构建模式钉死：stage-1 插桩、自举、最终构建三处都显式写
+`CMAKE_BUILD_TYPE=Release` + `LLVM_ENABLE_ASSERTIONS=OFF`。之前训练那处没写
+断言开关，靠上游「Release 下默认关」的隐式规则；万一哪天它变了，profile 会大量
+落在 assert 分支上，而最终构建里没有那些分支。
+
+
 ## 2026-12-04（config 里的 musl/SYSROOT 为什么是空的）
 
 手机上 `config` 打出「musl 根 / SYSROOT / GCC_TOOLCHAIN 没找到」，看着像缺东西，

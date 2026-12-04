@@ -208,7 +208,9 @@ profile 按「函数名 + CFG 哈希」匹配，哈希是**优化后的 IR**算�
    现在两边统一由 `OPT_FLAGS` 控制（默认 `-O3 -DNDEBUG`），`build` 开始时会读
    `train-build-r1/CMakeCache.txt` 对账，不一致直接警告。
 2. **源码或编译宏变了**（改 commit、`LLVM_ENABLE_ASSERTIONS` 切换）。插桩产物
-   和 final 构建必须来自同一份源码、同一套宏。
+   和 final 构建必须来自同一份源码、同一套宏。现在三种构建（stage-1 插桩、
+   自举、最终）都显式写死 `CMAKE_BUILD_TYPE=Release` + `LLVM_ENABLE_ASSERTIONS=OFF`
+   —— 断言一开，profile 会大量落在 assert 分支上，最终构建里那些分支根本不存在。
 
 即便两边完全一致，**跨架构**（x86_64 训练 → aarch64 构建）的不匹配也消不掉，
 而且不是「一小部分」。哈希是在 `buildModuleSimplificationPipeline` 里、主内联**之前**

@@ -75,7 +75,21 @@ say "插桩 clang: $("$CLANGXX" --version | head -1)"
 say "构建目录: $OUT   目标: clang（后端 $TARGETS）"
 
 LINKER=()
-command -v ld.lld >/dev/null 2>&1 && LINKER=(-DLLVM_USE_LINKER=lld)
+# 不能只看 `command -v ld.lld`：
+#   - 只装了 lld-19 时，命令叫 ld.lld-19，ld.lld 这个链接位很可能没建；
+#   - 反过来，链接位建了、底层包没装全，CMake 也会一直跑到
+#     HandleLLVMOptions 才报 "Host compiler does not support '-fuse-ld=lld'"。
+# 直接编一个最小程序探一次，几十秒的事，比跑到一半炸强。
+if command -v ld.lld >/dev/null 2>&1; then
+  probe=$(mktemp -d)
+  printf 'int main(void){return 0;}\n' > "$probe/t.c"
+  if "$CLANG" -fuse-ld=lld "$probe/t.c" -o "$probe/t" >/dev/null 2>&1; then
+    LINKER=(-DLLVM_USE_LINKER=lld)
+  else
+    echo "  [注意] ld.lld 在 PATH 里，但 -fuse-ld=lld 编不过最小程序；这次用默认 linker" >&2
+  fi
+  rm -rf "$probe"
+fi
 
 # lld 也是插桩的（如果 PATH 里有），链接动作同样会写 profile，算白送的训练量。
 cmd=(cmake -G Ninja -S "$LLVM_SRC/llvm" -B "$OUT"
@@ -83,6 +97,7 @@ cmd=(cmake -G Ninja -S "$LLVM_SRC/llvm" -B "$OUT"
   -DCMAKE_C_COMPILER="$CLANG" -DCMAKE_CXX_COMPILER="$CLANGXX"
   -DLLVM_ENABLE_PROJECTS=clang
   -DLLVM_TARGETS_TO_BUILD="$TARGETS"
+  -DLLVM_ENABLE_ASSERTIONS=OFF
   -DLLVM_ENABLE_LTO=OFF -DBUILD_SHARED_LIBS=OFF
   -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_EXAMPLES=OFF
   -DLLVM_INCLUDE_BENCHMARKS=OFF -DLLVM_INCLUDE_DOCS=OFF
