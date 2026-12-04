@@ -116,6 +116,18 @@ check "列出查过的位置"                 "grep -q '找过的位置' \"$T/mi
 check "贴上 list 的原样输出"           "grep -q 'chroot-distro list 的输出' \"$T/miss.log\""
 check "提示 CD_NAME= 换名字"           "grep -q 'CD_NAME=<那个' \"$T/miss.log\""
 
+say "profile runtime 用 -print-file-name 判"
+if grep -Fq -- '-print-file-name=libclang_rt.profile.a' "$S"; then
+  ok "用 -print-file-name 问 clang 要文件"
+else
+  bad "还在只靠 -print-runtime-dir"
+fi
+if grep -Fq 'diag_profile_rt' "$S"; then
+  ok "缺了会把 clang 看到的路径摆出来"
+else
+  bad "没有诊断输出"
+fi
+
 say "容器里不靠 command -v 判断 bare name"
 # chroot-distro 会把 $PREFIX/bin 追加进容器 PATH，Termux 自己那份 clang /
 # ld.lld 也能被找到；用它判断「已经有了」就会跳过建链接，最后跑错编译器。

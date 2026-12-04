@@ -337,6 +337,7 @@ JOBS=4 scripts/pgo.sh config              # 确认 CDDA_SRC / ANDROID_NDK_HOME �
 # 追加进去，/data 又和容器同在一个文件系统，那个目录真实可达。架构一样但库和
 # sysroot 都不对。--install 会无条件建 /usr/local/bin/{clang,clang++,ld.lld}，
 # 正常不会出现；出现了就再跑一次 --install，pgo.sh 也会直接拦住不让编。
+# 手敲 command -v 看到旧路径是 bash 的 hash 表，hash -r 一下就好。
 # musl 根 / SYSROOT / GCC_TOOLCHAIN 显示「没找到」是正常的：那三项只给 build
 # 用，round 全程用自己的 clang，不碰 musl。手机上不用装，也别装。
 JOBS=4 scripts/pgo.sh round               # 一晚到一天，中断可续

@@ -80,6 +80,38 @@ while [ $# -gt 0 ]; do
 done
 
 # ---------------------------------------------------------------- 共用函数
+# 找 profile runtime。不用 `clang -print-runtime-dir` 单打独斗：clang 按 argv[0]
+# 推资源目录，/usr/local/bin/clang 这种软链在部分版本上会推出
+# /usr/local/lib/clang/19（不存在）。-print-file-name 是直接问「链接
+# -fprofile-generate 时你给我哪个文件」，拿到绝对路径就是真有。
+profile_rt() {  # $1=clang 可执行文件；成功时输出文件路径
+  local f d
+  f=$("$1" -print-file-name=libclang_rt.profile.a 2>/dev/null || true)
+  case $f in
+    /*) [ -f "$f" ] && { printf '%s\n' "$f"; return 0; } ;;
+  esac
+  d=$("$1" -print-runtime-dir 2>/dev/null || true)
+  [ -n "$d" ] || return 1
+  # 有些发行版文件名带架构后缀：libclang_rt.profile-aarch64.a
+  set -- "$d"/libclang_rt.profile*.a
+  [ -f "$1" ] && printf '%s\n' "$1"
+}
+
+# 缺了别只说「缺」，把 clang 看到的路径摆出来 —— 十有八九是包和编译器的
+# 资源目录对不上（比如 clang 来自 apt.llvm.org、runtime 来自发行版源）。
+diag_profile_rt() {  # $1=clang
+  local d f
+  d=$("$1" -print-runtime-dir 2>/dev/null || true)
+  f=$("$1" -print-file-name=libclang_rt.profile.a 2>/dev/null || true)
+  echo "         clang=$1"
+  echo "         -print-runtime-dir=${d:-?}"
+  echo "         -print-file-name=${f:-?}"
+  if [ -n "$d" ] && [ -d "$d" ]; then
+    echo "         $d 里有：$(ls "$d" 2>/dev/null | grep -c 'libclang_rt' || true) 个 libclang_rt*"
+  fi
+  echo "         dpkg -L libclang-rt-19-dev | grep 'profile.*\\.a' 看文件到底在哪"
+}
+
 install_deps() {
   export DEBIAN_FRONTEND=noninteractive
   export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -142,12 +174,15 @@ install_deps() {
     ok "/usr/local/bin/$n → $p"
   done
 
-  clang --version | head -1
-  rt=$(clang -print-runtime-dir 2>/dev/null || true)
-  if [ -n "$rt" ] && ls "$rt"/libclang_rt.profile*.a >/dev/null 2>&1; then
+  local cbin
+  cbin=$(type -P clang 2>/dev/null || true)
+  [ -n "$cbin" ] || cbin=/usr/local/bin/clang
+  "$cbin" --version | head -1
+  if rt=$(profile_rt "$cbin"); then
     ok "profile runtime（$rt）"
   else
     _no "libclang_rt.profile.a（PGO 插桩必需，apt: libclang-rt-19-dev）"
+    diag_profile_rt "$cbin"
   fi
 
   echo "== musl 交叉工具链"
@@ -168,6 +203,9 @@ install_deps() {
   else
     warn "手机散热优先，JOBS 建议 4（别按 $(nproc) 开）"
   fi
+  # bash 的 hash 表会记住旧路径：同一个 shell 里先前解析过 clang（比如建链接
+  # 之前敲过一次），command -v 还会返回 Termux 那份，看着像没修好。
+  echo "  提示：在同一个 shell 里敲过 clang 的话，先 hash -r 再看 command -v"
   return "$miss"
 }
 
@@ -180,20 +218,20 @@ check_deps() {
   # 解析到 $PREFIX/bin（chroot-distro 会把那个目录追加进容器 PATH），架构对但
   # 库和 sysroot 全不对，得单独查一遍。
   for t in clang clang++ ld.lld; do
-    p=$(command -v "$t" 2>/dev/null || true)
+    p=$(type -P "$t" 2>/dev/null || true)
     case $p in
       "") no "$t（没建链接，跑 --install）" ;;
       /data/data/com.termux/*) no "$t → $p（Termux 自己的，跑 --install 建 /usr/local/bin 链接）" ;;
       *) ok "$t → $p" ;;
     esac
   done
-  ccbin=$(command -v clang 2>/dev/null || true)
-  case $ccbin in /data/data/com.termux/* | "") ccbin=clang-19 ;; esac
-  rt=$("$ccbin" -print-runtime-dir 2>/dev/null || true)
-  if [ -n "$rt" ] && ls "$rt"/libclang_rt.profile*.a >/dev/null 2>&1; then
-    ok "profile runtime"
+  ccbin=$(type -P clang 2>/dev/null || true)
+  case $ccbin in /data/data/com.termux/* | "") ccbin=/usr/local/bin/clang ;; esac
+  if rt=$(profile_rt "$ccbin"); then
+    ok "profile runtime（$rt）"
   else
     no "libclang_rt.profile.a（PGO 插桩必需）"
+    diag_profile_rt "$ccbin"
   fi
   md=${MUSL_DIR:-$HOME/toolchains/aarch64-linux-musl-cross}
   if [ -x "$md/bin/aarch64-linux-musl-gcc" ]; then

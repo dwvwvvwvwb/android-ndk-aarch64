@@ -309,7 +309,11 @@ probe_instrumentation() {
     die "插桩程序链接失败。先看上面链接器的原话；如果是 libclang_rt.profile.a，装：
        Debian/Ubuntu  sudo apt-get install libclang-rt-19-dev
        Fedora         sudo dnf install compiler-rt
-       装了还不行就看上面的链接器报错"
+     装了还报缺，就查 clang 眼里 runtime 在哪：
+       $HOST_CC -print-file-name=libclang_rt.profile.a
+       $HOST_CC -print-runtime-dir
+     第一条回的是裸名字（不带路径）就说明资源目录里确实没有这个文件 ——
+     常见于 clang 和 libclang-rt 来自不同的源，两边的资源目录对不上。"
   fi
   rm -rf "$d"
   echo "  插桩探针通过（profile runtime 可用）"
@@ -322,7 +326,10 @@ probe_instrumentation() {
 # 但不可信。所以每次启动先把绝对路径亮出来，落在 Termux 目录下就拒绝。
 resolve_tool() {  # $1=名字 $2=用途；输出绝对路径
   local p
-  p=$(command -v "$1" 2>/dev/null) || die "找不到 $1（$2）"
+  # 用 type -P 而不是 command -v：bash 的 hash 表会记住第一次解析到的路径，
+  # 之后在同一个 shell 里新建了 /usr/local/bin 的链接也不会刷新，command -v
+  # 仍返回旧的那份（Termux 的）。type -P 强制走 PATH 搜索，绕过 hash。
+  p=$(type -P "$1" 2>/dev/null) || die "找不到 $1（$2）"
   case $p in
     /data/data/com.termux/*)
       die "$2「$1」解析到了 Termux 自己的 $p。
@@ -700,9 +707,8 @@ config() {
   printf '工作目录      %s（%s）\n' "$WORK" "$(src_of WORK)"
   printf '并行度        %s\n' "$JOBS"
   echo
-  local _ccp _cxxp
-  _ccp=$(command -v "$HOST_CC" 2>/dev/null || echo '（找不到）')
-  _cxxp=$(command -v "$HOST_CXX" 2>/dev/null || echo '（找不到）')
+  local _ccp
+  _ccp=$(type -P "$HOST_CC" 2>/dev/null || echo '（找不到）')
   printf '训练编译器    %s / %s\n' "$HOST_CC" "$HOST_CXX"
   printf '              %s\n' "$_ccp"
   case $_ccp in

@@ -1,5 +1,25 @@
 # 变更记录
 
+## 2026-12-04（`command -v` 的旧缓存；profile runtime 到底在哪）
+
+建好 `/usr/local/bin/clang` 之后手敲 `command -v clang` 仍返回 Termux 那份，
+不是链接没建：bash 的 hash 表记着第一次解析到的路径，同一个 shell 里不刷新。
+`hash -r` 就对了。脚本里不用 `command -v` 了，统一改 `type -P`（强制走 PATH，
+绕过 hash），否则 `--install` 自己也可能被旧缓存骗。
+
+另一件事：`libclang-rt-19-dev` 明明装了却报 `[缺] libclang_rt.profile.a`。
+原来的检查只看 `clang -print-runtime-dir`，而 clang 按 argv[0] 推资源目录，
+`/usr/local/bin/clang` 这种软链在某些版本上会推出 `/usr/local/lib/clang/19`
+（不存在）。改成先问 `clang -print-file-name=libclang_rt.profile.a` —— 这个接口
+直接回答「链接 -fprofile-generate 时你给我哪个文件」，回绝对路径就是真有。
+
+- `pgo.sh`：`resolve_tool` / `config` 改用 `type -P`
+- `deps-termux-chroot.sh`：新增 `profile_rt()` 与 `diag_profile_rt()`，
+  缺的时候把 `-print-runtime-dir`、`-print-file-name` 的实际回显都打出来
+- `--install` 结尾提示 `hash -r`
+- `termux-chroot-smoke` 32 → 34
+
+
 ## 2026-12-04（容器里的 clang 其实是 Termux 的）
 
 容器里 `command -v ld.lld` 返回 `/data/data/com.termux/files/usr/bin/ld.lld`，
