@@ -112,6 +112,26 @@ export JOBS=2
 # ~/Cataclysm-DDA 或 ~/toolchains 就多跑一段
 export LLVM_BOOTSTRAP=0 CDDA_SRC='' ANDROID_NDK_HOME=''
 
+say "PATH 被 Termux 抢走时的防护"
+# chroot-distro 会把 $PREFIX/bin 追加进容器的 PATH，/data 又同在文件系统上，
+# 于是 clang / ld.lld 可能解析到 Termux 那份。这里造一个同路径的可执行文件。
+TMU=/data/data/com.termux/files/usr/bin
+if mkdir -p "$TMU" 2>/dev/null && cp "$BIN/clang" "$TMU/clang" 2>/dev/null; then
+  cp "$BIN/clang" "$TMU/clang++"
+  if HOST_CC="$TMU/clang" HOST_CXX="$TMU/clang++" WORK=$T/pgo-tm \
+       scripts/pgo.sh round > "$T/tm.log" 2>&1; then
+    bad "应该拒绝 Termux 路径下的 clang"
+  else
+    grep -q 'Termux 自己的' "$T/tm.log" && ok "拒绝 Termux 路径下的 clang" \
+      || bad "拒绝了但没说清原因: $(tail -1 "$T/tm.log")"
+    grep -q '/usr/local/bin/clang' "$T/tm.log" && ok "给出建链接的修法" \
+      || bad "没给出 /usr/local/bin 的修法"
+  fi
+  rm -rf "$TMU/clang" "$TMU/clang++"
+else
+  ok "跳过 Termux 路径用例（没权限造 /data/data/com.termux）"
+fi
+
 say "前置检查"
 if HOST_CC=gcc HOST_CXX=gcc WORK=$T/pgo-bad scripts/pgo.sh round > "$T/bad1.log" 2>&1; then
   bad "训练阶段应该拒绝非 clang 编译器"
@@ -181,7 +201,9 @@ check "round-2.profdata 非空"                    "[ -s \"$WORK/profdata/round-
 say "最终构建"
 ( cd "$ROOT" && scripts/pgo.sh build --rounds 2 > "$T/final.log" 2>&1 ) || { bad "build 失败"; tail -20 "$T/final.log"; }
 grep -q 'CMAKE_SYSTEM_PROCESSOR=aarch64' "$FAKE_LOG" && ok "交叉到 aarch64" || bad "交叉到 aarch64"
-check "编译器改为 clang（LLVM_PROFDATA_FILE 的硬要求）" "grep -q 'CMAKE_CXX_COMPILER=clang' \"$FAKE_LOG\""
+# preflight 会把 HOST_CC 钉成绝对路径（容器里可能被 Termux 的 bin 抢走），
+# 这里只要求最终落到 clang/clang++，不要求是裸名字。
+check "编译器改为 clang（LLVM_PROFDATA_FILE 的硬要求）" "grep -qE 'CMAKE_CXX_COMPILER=([^ ]*/)?clang' \"$FAKE_LOG\""
 check "指定了 target triple"                     "grep -q 'CMAKE_CXX_COMPILER_TARGET=aarch64-linux-musl' \"$FAKE_LOG\""
 check "最终构建吃 round-2.profdata"              "grep -q 'LLVM_PROFDATA_FILE=.*round-2.profdata' \"$FAKE_LOG\""
 check "只装 toolchain（不装 libLLVM*.a）"          "grep -q 'LLVM_INSTALL_TOOLCHAIN_ONLY=ON' \"$FAKE_LOG\""

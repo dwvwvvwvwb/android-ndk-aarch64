@@ -126,13 +126,20 @@ install_deps() {
   for t in llvm-tblgen-19 clang-tblgen-19 ld.lld-19 cmake ninja git; do
     if command -v "$t" >/dev/null 2>&1; then ok "$t"; else _no "$t"; fi
   done
-  # 统一成不带版本号的名字，pgo.sh / deps-debian.sh 都按 clang、llvm-tblgen 找
+  # 统一成不带版本号的名字，pgo.sh / deps-debian.sh 都按 clang、llvm-tblgen 找。
+  # 这里**不能**用 `command -v` 判断「有没有」：在 Termux 宿主的 chroot 里，
+  # chroot-distro 默认把 $PREFIX/bin 追加进 PATH（/etc/profile.d/chroot-profile.sh
+  # 在 /etc/profile 重置 PATH 之后又加回来），而 /data 与容器同一个文件系统、直接
+  # 能读。于是 Termux 自己那份 clang / ld.lld 会被找到，判定「已经有了」而跳过，
+  # 最后跑的是宿主 Termux 的编译器 —— 架构对，库和 sysroot 全不对。无条件覆盖。
+  mkdir -p /usr/local/bin
   for pair in "clang:/usr/bin/clang-19" "clang++:/usr/bin/clang++-19" \
               "llvm-tblgen:/usr/bin/llvm-tblgen-19" "clang-tblgen:/usr/bin/clang-tblgen-19" \
               "ld.lld:/usr/bin/ld.lld-19"; do
     local n=${pair%%:*} p=${pair#*:}
     [ -e "$p" ] || continue
-    command -v "$n" >/dev/null 2>&1 || ln -sf "$p" "/usr/local/bin/$n"
+    ln -sf "$p" "/usr/local/bin/$n"
+    ok "/usr/local/bin/$n → $p"
   done
 
   clang --version | head -1
@@ -165,11 +172,24 @@ install_deps() {
 }
 
 check_deps() {
-  local t rt md
+  local t rt md p ccbin
   for t in clang-19 llvm-tblgen-19 clang-tblgen-19 ld.lld-19 cmake ninja git; do
     if command -v "$t" >/dev/null 2>&1; then ok "$t"; else no "$t"; fi
   done
-  rt=$(clang-19 -print-runtime-dir 2>/dev/null || true)
+  # 不带版本号的名字才是 pgo.sh 用的。在 Termux 宿主的 chroot 里这些名字可能
+  # 解析到 $PREFIX/bin（chroot-distro 会把那个目录追加进容器 PATH），架构对但
+  # 库和 sysroot 全不对，得单独查一遍。
+  for t in clang clang++ ld.lld; do
+    p=$(command -v "$t" 2>/dev/null || true)
+    case $p in
+      "") no "$t（没建链接，跑 --install）" ;;
+      /data/data/com.termux/*) no "$t → $p（Termux 自己的，跑 --install 建 /usr/local/bin 链接）" ;;
+      *) ok "$t → $p" ;;
+    esac
+  done
+  ccbin=$(command -v clang 2>/dev/null || true)
+  case $ccbin in /data/data/com.termux/* | "") ccbin=clang-19 ;; esac
+  rt=$("$ccbin" -print-runtime-dir 2>/dev/null || true)
   if [ -n "$rt" ] && ls "$rt"/libclang_rt.profile*.a >/dev/null 2>&1; then
     ok "profile runtime"
   else

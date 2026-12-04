@@ -116,6 +116,20 @@ check "列出查过的位置"                 "grep -q '找过的位置' \"$T/mi
 check "贴上 list 的原样输出"           "grep -q 'chroot-distro list 的输出' \"$T/miss.log\""
 check "提示 CD_NAME= 换名字"           "grep -q 'CD_NAME=<那个' \"$T/miss.log\""
 
+say "容器里不靠 command -v 判断 bare name"
+# chroot-distro 会把 $PREFIX/bin 追加进容器 PATH，Termux 自己那份 clang /
+# ld.lld 也能被找到；用它判断「已经有了」就会跳过建链接，最后跑错编译器。
+if grep -Fq 'ln -sf "$p" "/usr/local/bin/$n"' "$S"; then
+  ok "无条件建 /usr/local/bin 链接"
+else
+  bad "没有无条件建链接"
+fi
+if grep -Fq 'command -v "$n" >/dev/null 2>&1 || ln -sf' "$S"; then
+  bad "还在用 command -v 决定要不要建链接"
+else
+  ok "不再用 command -v 决定建不建"
+fi
+
 say "参数与帮助"
 ( "$S" --help >/dev/null 2>&1 ) || bad "--help 非零退出"
 ( "$S" --bogus > "$T/bogus.log" 2>&1 ) && bad "未知参数却通过了"

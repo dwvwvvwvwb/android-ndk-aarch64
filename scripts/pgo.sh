@@ -315,8 +315,35 @@ probe_instrumentation() {
   echo "  插桩探针通过（profile runtime 可用）"
 }
 
+# chroot-distro 在 Termux 上默认把 $PREFIX/bin 追加进容器的 PATH（写进
+# /etc/profile.d/chroot-profile.sh，/etc/profile 重置 PATH 之后还会加回来），
+# 而 /data 是同一个文件系统、容器里直接能读。于是 clang / ld.lld 这些名字可能
+# 解析到 Termux 那份：架构对得上，动态库、runtime、sysroot 全不对 —— 编得出来，
+# 但不可信。所以每次启动先把绝对路径亮出来，落在 Termux 目录下就拒绝。
+resolve_tool() {  # $1=名字 $2=用途；输出绝对路径
+  local p
+  p=$(command -v "$1" 2>/dev/null) || die "找不到 $1（$2）"
+  case $p in
+    /data/data/com.termux/*)
+      die "$2「$1」解析到了 Termux 自己的 $p。
+       这是 chroot 容器里最常见的坑：chroot-distro 默认把 \$PREFIX/bin 追加进
+       PATH，而 /data 和容器同在一个文件系统上，那个目录真实可达。架构虽然一样，
+       但动态库、runtime、sysroot 都不是容器里的，编出来的东西不可信。
+
+       修法（在容器里跑一遍）：
+         ln -sf /usr/bin/clang-19   /usr/local/bin/clang
+         ln -sf /usr/bin/clang++-19 /usr/local/bin/clang++
+         ln -sf /usr/bin/ld.lld-19  /usr/local/bin/ld.lld
+       或者 scripts/deps-termux-chroot.sh --install（会强制建这些链接）。" ;;
+  esac
+  printf '%s\n' "$p"
+}
+
 preflight_train() {  # $1=0 跳过插桩探针（append 只复用已有 clang，不用再编）
-  command -v "$HOST_CXX" >/dev/null 2>&1 || die "找不到 $HOST_CXX"
+  # 先钉成绝对路径：后面 CMake、probe_instrumentation、自举都直接用它，
+  # 不能让 PATH 在中间被 /etc/profile.d 再改一次。
+  HOST_CC=$(resolve_tool "$HOST_CC" "训练编译器")
+  HOST_CXX=$(resolve_tool "$HOST_CXX" "训练编译器")
   "$HOST_CXX" --version 2>/dev/null | head -1 | grep -qi clang \
     || die "训练阶段必须用 clang（$HOST_CXX --version 不是 clang）。LLVM 的 -fprofile-generate=<dir> 只有 clang 支持"
   grep -q 'LLVM_BUILD_INSTRUMENTED' "$LLVM_SRC/llvm/cmake/modules/HandleLLVMOptions.cmake" \
@@ -339,7 +366,8 @@ preflight_train() {  # $1=0 跳过插桩探针（append 只复用已有 clang，
 }
 
 preflight_final() {
-  command -v clang >/dev/null 2>&1 || die "找不到 clang"
+  HOST_CC=$(resolve_tool "$HOST_CC" "最终构建编译器")
+  HOST_CXX=$(resolve_tool "$HOST_CXX" "最终构建编译器")
   # LLVM 的 LLVM_PROFDATA_FILE 明确要求编译器是 clang，GCC 会在 configure 直接失败
   grep -q 'LLVM_PROFDATA_FILE can only be specified when compiling with clang' \
     "$LLVM_SRC/llvm/cmake/modules/HandleLLVMOptions.cmake" \
@@ -634,7 +662,7 @@ final_build() {
   run_log final-config cmake -G Ninja -S "$LLVM_SRC/llvm" -B "$fbuild" \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
-    -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+    -DCMAKE_C_COMPILER="$HOST_CC" -DCMAKE_CXX_COMPILER="$HOST_CXX" \
     -DCMAKE_C_COMPILER_TARGET="$TARGET_TRIPLE" -DCMAKE_CXX_COMPILER_TARGET="$TARGET_TRIPLE" \
     -DCMAKE_SYSROOT="$SYSROOT" \
     -DCMAKE_C_FLAGS_RELEASE="$OPT_FLAGS" \
@@ -672,7 +700,15 @@ config() {
   printf '工作目录      %s（%s）\n' "$WORK" "$(src_of WORK)"
   printf '并行度        %s\n' "$JOBS"
   echo
+  local _ccp _cxxp
+  _ccp=$(command -v "$HOST_CC" 2>/dev/null || echo '（找不到）')
+  _cxxp=$(command -v "$HOST_CXX" 2>/dev/null || echo '（找不到）')
   printf '训练编译器    %s / %s\n' "$HOST_CC" "$HOST_CXX"
+  printf '              %s\n' "$_ccp"
+  case $_ccp in
+    /data/data/com.termux/*)
+      printf '              ↑ 这是 Termux 的 clang，不是容器里的，先修 PATH/链接\n' ;;
+  esac
   printf 'LLVM 源码     %s\n' "${LLVM_SRC:-（没找到，需要 LLVM_SRC=<目录>）}"
   printf '              %s\n' "$(src_of LLVM_SRC)"
   # 手机和 PC 必须同一份源码，不然 profile 白采。这里直接把 commit 摆出来对账。

@@ -289,6 +289,31 @@ freetype/harfbuzz，代价不成比例；它的价值主要是把 `Target/AArch6
 
 `PROFILE_FROM` 会顶替 `WORK/profdata/round-N.profdata`，`--dry-run` 可先确认命令。
 
+### 容器里为什么能看见 Termux 的命令
+
+`command -v clang` 在 Debian 容器里返回 `/data/data/com.termux/files/usr/bin/clang`
+不是幻觉：chroot-distro 默认把 `$PREFIX/bin` 追加进容器的 PATH（写进
+`/etc/profile.d/chroot-profile.sh`，`/etc/profile` 重置 PATH 之后还会加回来），
+而 `/data` 和容器同在一个文件系统上 —— chroot 只换 root，不隔离 mount，那个目录
+是真实可达的。架构虽然都是 aarch64，但动态库、`libclang_rt`、sysroot 全不是容器里的，
+编得出来、跑起来不可信。
+
+所以 `--install` 会**无条件**建这几个链接，不靠 `command -v` 判断「有没有」——
+那个判断正好会被 Termux 那几份骗过去：
+
+````text
+/usr/local/bin/clang        -> /usr/bin/clang-19
+/usr/local/bin/clang++      -> /usr/bin/clang++-19
+/usr/local/bin/llvm-tblgen  -> /usr/bin/llvm-tblgen-19
+/usr/local/bin/clang-tblgen -> /usr/bin/clang-tblgen-19
+/usr/local/bin/ld.lld       -> /usr/bin/ld.lld-19
+````
+
+`/usr/local/bin` 在 Debian 的 PATH 里排在 `/usr/bin` 之前，也远在追加的 Termux 目录
+之前，建好之后 `clang` 就是容器那份。`pgo.sh` 启动时还会把 `HOST_CC` / `HOST_CXX`
+解析成绝对路径，落在 `/data/data/com.termux/` 下直接拒绝 —— 省得跑两小时才发现
+编译器用错了。`config` 里「训练编译器」下面那行就是实际解析到的路径，扫一眼即可。
+
 前置条件三条，缺一条就白跑：**同一份 llvm-project commit**、**同版本 clang**、
 **同一套 sysroot 与 `OPT_FLAGS`/`TARGETS`**。出发前把
 `pgo-work/train-build-r1/CMakeCache.txt` 一起带回 PC，`build` 会拿它对账优化级别。

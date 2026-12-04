@@ -1,5 +1,27 @@
 # 变更记录
 
+## 2026-12-04（容器里的 clang 其实是 Termux 的）
+
+容器里 `command -v ld.lld` 返回 `/data/data/com.termux/files/usr/bin/ld.lld`，
+而 `ld.lld-19` 是 `/usr/bin/ld.lld-19`。不是进了假容器：chroot-distro 默认把
+`$PREFIX/bin` 追加进容器 PATH（`/etc/profile.d/chroot-profile.sh`，`/etc/profile`
+重置 PATH 之后还会加回来），`/data` 又和容器同在一个文件系统 —— chroot 只换
+root，不隔离 mount，那个目录真实可达。
+
+更麻烦的是它会让建链接的逻辑失效：原来写的是
+`command -v "$n" >/dev/null 2>&1 || ln -sf`，`command -v` 被 Termux 那份命中，
+判定「已经有了」直接跳过，最后跑的其实是宿主 Termux 的 clang / lld。
+
+- `deps-termux-chroot.sh`：无条件 `ln -sf` 到 `/usr/local/bin`，不再用
+  `command -v` 判断；`--check` 单独列出 clang / clang++ / ld.lld 解析到哪
+- `pgo.sh`：新增 `resolve_tool()`，preflight_train / preflight_final 把
+  `HOST_CC`、`HOST_CXX` 钉成绝对路径，落在 `/data/data/com.termux/` 下直接拒绝
+- `final_build` 的 `-DCMAKE_C_COMPILER` 从裸 `clang` 改成 `"$HOST_CC"`：之前
+  跟 preflight 脱节，拦归拦，真正传给 CMake 的还是 PATH 里第一个
+- `config` 打印训练编译器的绝对路径，指向 Termux 时单独提示一行
+- `pgo-smoke` 59 → 61，`termux-chroot-smoke` 30 → 32
+
+
 ## 2026-12-04（lld 探测改成真编译；三种构建统一 Release + 断言关）
 
 `-fuse-ld=lld` 在 CMake 里报错时，`llvm-bootstrap.sh` 只看了 `command -v ld.lld`：
