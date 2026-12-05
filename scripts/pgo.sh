@@ -541,6 +541,9 @@ run_workloads() {
       export PATH="$b/bin:$PATH" JOBS
       export CLANG="$b/bin/clang" CLANGXX="$b/bin/clang++"
       export LLVM_PROFILE_FILE="$pf" CDDA_OUT="$WORK/cdda-r$r"
+      # android 档要 NDK：pgo.sh 里探测到了，但没 export 就传不进子进程
+      export ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-}"
+      export ANDROID_NDK_ROOT="${ANDROID_NDK_ROOT:-}"
       [ -d "$WORK/sdl3-r$r/prefix/lib/pkgconfig" ] \
         && export SDL3_PREFIX="$WORK/sdl3-r$r/prefix"
       bash "$CDDA_SH" --src "$CDDA_SRC" --modes "$CDDA_MODES" --jobs "$JOBS"

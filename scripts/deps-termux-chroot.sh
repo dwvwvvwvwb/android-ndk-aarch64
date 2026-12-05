@@ -150,12 +150,12 @@ install_deps() {
     clang-19 lld-19 llvm-19 clang-tools-19 libclang-rt-19-dev \
     cmake ninja-build git python3 build-essential pkg-config \
     zlib1g-dev libzstd-dev libxml2-dev libedit-dev libncurses-dev \
-    libpng-dev libjpeg-dev libfreetype-dev libharfbuzz-dev \
+    libpng-dev libjpeg-dev libfreetype-dev libharfbuzz-dev glslang-tools \
     curl xz-utils file ccache || die "apt-get install 失败，看上面的输出"
 
   echo "== 校验"
   local t rt md mem
-  for t in llvm-tblgen-19 clang-tblgen-19 ld.lld-19 cmake ninja git; do
+  for t in llvm-tblgen-19 clang-tblgen-19 ld.lld-19 cmake ninja git glslangValidator; do
     if command -v "$t" >/dev/null 2>&1; then ok "$t"; else _no "$t"; fi
   done
   # 统一成不带版本号的名字，pgo.sh / deps-debian.sh 都按 clang、llvm-tblgen 找。
@@ -211,7 +211,7 @@ install_deps() {
 
 check_deps() {
   local t rt md p ccbin
-  for t in clang-19 llvm-tblgen-19 clang-tblgen-19 ld.lld-19 cmake ninja git; do
+  for t in clang-19 llvm-tblgen-19 clang-tblgen-19 ld.lld-19 cmake ninja git glslangValidator; do
     if command -v "$t" >/dev/null 2>&1; then ok "$t"; else no "$t"; fi
   done
   # 不带版本号的名字才是 pgo.sh 用的。在 Termux 宿主的 chroot 里这些名字可能

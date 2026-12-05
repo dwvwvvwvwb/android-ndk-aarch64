@@ -81,6 +81,21 @@ check "android dry-run 退出码 0" '[ "$rc" = 0 ]'
 check "android 用 aarch64 目标三元组" 'echo "$out" | grep -q -- "aarch64-linux-android"'
 check "android 默认只编 SDL3 本体（不拉 image/ttf）" '! echo "$out" | grep -q "sdl3_image"'
 
+# 官方骨架的 host 工具是 x86_64，在 aarch64 上执行不了。名字对不代表能跑，
+# 所以脚本会真跑一次 --version；跑不了就跳过 android 那份，而不是让 CMake 炸。
+echo "== NDK 里的 clang 跑不了时跳过"
+BAD=$TMP/ndk-bad
+mkdir -p "$BAD/toolchains/llvm/prebuilt/linux-x86_64/sysroot" \
+         "$BAD/toolchains/llvm/prebuilt/linux-x86_64/bin"
+printf 'not an ELF for this machine\n' > "$BAD/toolchains/llvm/prebuilt/linux-x86_64/bin/clang"
+chmod +x "$BAD/toolchains/llvm/prebuilt/linux-x86_64/bin/clang"
+out=$(ANDROID_NDK_HOME=$BAD SDL3_OUT="$TMP/out-bad" \
+      "$SDL3" --src "$SRC" --target android --out "$TMP/out-bad" --prefix "$TMP/out-bad/p" 2>&1); rc=$?
+check "跑不了就跳过，不报错" '[ "$rc" = 0 ]'
+check "说清楚为什么跳过" 'echo "$out" | grep -q "跳过 android SDL3"'
+check "提示要先 makedk" 'echo "$out" | grep -q "makedk"'
+check "没真的建构建目录" '[ ! -d "$TMP/out-bad/sdl3" ]'
+
 # --- 真编真装 --------------------------------------------------------------
 echo "== 真编真装"
 if command -v cmake >/dev/null 2>&1 && command -v ninja >/dev/null 2>&1; then

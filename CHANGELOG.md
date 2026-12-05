@@ -1,5 +1,25 @@
 # 变更记录
 
+## 2026-12-06（tiles 缺 glslang；android 档拿不到 NDK）
+
+手机实跑暴露三件：
+
+1. CDDA 的 tiles 在 `build_shaders.py` 那步挂掉：`glslangValidator` 不在 PATH。
+   `glslang-tools` 之前只加进了 `deps-debian.sh`，chroot 那份的 apt 列表漏了。
+   `cdda.sh` 也补了前置检查，缺就明说并跳过，不用等 make 跑到一半。
+2. CDDA android 档说「没设 ANDROID_NDK_HOME」，但 `pgo.sh config` 明明探测到了：
+   `ANDROID_NDK_HOME` 是普通 shell 变量，没 export，`bash cdda.sh` 子进程继承不到。
+   补 `export`。
+3. android SDL3 用官方骨架的 `linux-x86_64/bin/clang` 直接报「不是完整路径」——
+   那是 x86_64 ELF，aarch64 上根本没有可执行性，而且 CMake 3.25 也推不出
+   aarch64 宿主的 host tag。`sdl3.sh` 现在先真跑一次 `clang --version`，跑不了
+   就明确跳过，并提示要先 `makedk.sh` 打出 aarch64 NDK；CMake 再报那个错也
+   转成跳过而不是 die。
+
+- `sdl3-smoke` 26 → 30（不可执行 NDK clang 的跳过路径）
+- `cdda-smoke` 37 → 38（glslangValidator 前置检查）
+
+
 ## 2026-12-04（`command -v` 的旧缓存；profile runtime 到底在哪）
 
 建好 `/usr/local/bin/clang` 之后手敲 `command -v clang` 仍返回 Termux 那份，

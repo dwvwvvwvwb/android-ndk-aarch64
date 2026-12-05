@@ -104,6 +104,7 @@ want() { in_list "$1"; }
 
 # --- 交叉参数 -------------------------------------------------------------
 SYSROOT=
+NDK_CC=
 if [ "$TARGET" = android ]; then
   [ -n "$NDK" ] || die "android 目标需要 --ndk 或 ANDROID_NDK_HOME"
   for p in "$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot" \
@@ -111,16 +112,35 @@ if [ "$TARGET" = android ]; then
     [ -d "$p" ] && { SYSROOT=$p; break; }
   done
   [ -n "$SYSROOT" ] || die "$NDK 里找不到 NDK sysroot"
+  # 官方 NDK 骨架里 host 工具是 x86_64，aarch64 上执行不了 —— 名字对不代表能跑。
+  # 真跑一次 --version 才算数；跑不了就跳过，别让 CMake 报一堆看不懂的。
+  for h in linux-aarch64 linux-x86_64; do
+    c=$NDK/toolchains/llvm/prebuilt/$h/bin/clang
+    [ -x "$c" ] || continue
+    "$c" --version >/dev/null 2>&1 || continue
+    NDK_CC=$c
+    break
+  done
+  # dry-run 只打印命令，不需要真能执行
+  if [ -z "$NDK_CC" ] && [ "$DRY" = 1 ]; then
+    NDK_CC=$CLANG
+  fi
+  if [ -z "$NDK_CC" ]; then
+    warn "NDK 里没有能在本机运行的 clang（$NDK/toolchains/llvm/prebuilt/*/bin/clang）"
+    warn "官方骨架的 host 工具是 x86_64，aarch64 上执行不了；要交叉先用 scripts/makedk.sh 打出 aarch64 NDK"
+    warn "跳过 android SDL3（host 版与 CDDA 不受影响）"
+    exit 0
+  fi
 fi
 
 # --- 公共 cmake 参数 ------------------------------------------------------
 common_args() {
-  local b=$1 src=$2
+  local b=$1 src=$2 cc=${NDK_CC:-$CLANG}
   printf '%s\0' -G Ninja -S "$src" -B "$b" \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_C_FLAGS_RELEASE="$OPT" \
     -DCMAKE_INSTALL_PREFIX="$PREFIX" \
-    -DCMAKE_C_COMPILER="$CLANG"
+    -DCMAKE_C_COMPILER="$cc"
   # 这三个项目（SDL3 / image / ttf）都是纯 C；传 CMAKE_CXX_* 只会换来一句
   # "Manually-specified variables were not used" 的黄字，所以不传。
   # 它们就算 project() 里写了 CXX，也只在开 test 时才真编 C++。
@@ -144,6 +164,13 @@ build_one() {  # $1=名字 $2=源码目录 余下=额外 -D
     return 0
   fi
   cmake "${a[@]}" "$@" >"$OUT/$name-configure.log" 2>&1 || {
+    # CMake 3.25 及以前只认 linux-x86_64 这个 host tag，aarch64 宿主上即使
+    # NDK 是 aarch64 版也推不出来，报「不是指向已存在编译器的完整路径」。
+    if [ "$TARGET" = android ] && \
+       grep -q 'is not a full path to an existing compiler tool' "$OUT/$name-configure.log"; then
+      warn "CMake 在 aarch64 宿主上推不出 NDK 的 host 目录（只认 linux-x86_64），跳过 android SDL3"
+      exit 0
+    fi
     tail -20 "$OUT/$name-configure.log" >&2
     die "$name 配置失败（日志 $OUT/$name-configure.log）"
   }

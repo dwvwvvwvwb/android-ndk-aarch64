@@ -142,6 +142,7 @@ if command -v clang++ >/dev/null 2>&1; then
   check "统计指向真实 profile 目录" 'echo "$out" | grep -q "$_pf"'
   check "不再谎报「0 个 profraw」" '! echo "$out" | grep -q "0 个 profraw"'
   check "报告了 profraw 个数" 'echo "$out" | grep -q "1 个 profraw"'
+  check "tiles 前置检查包含 glslangValidator" 'grep -q glslangValidator "$CDDA"'
 else
   echo "  skip  没装 clang++，跳过统计口径真跑"
 fi

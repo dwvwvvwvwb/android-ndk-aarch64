@@ -176,6 +176,12 @@ mode_tiles() {
         warn "缺 ${miss[*]} 的 .pc，跳过 tiles（放 SDL_* 源码到 ~/，pgo.sh 会先编）"
         return 0
       fi
+      # CDDA 的 data/shaders 要 tools/build_shaders.py 调 glslangValidator。
+      # 缺了会在链接阶段炸，且提示埋在 make 的几百行里，不如提前说。
+      if ! command -v glslangValidator >/dev/null 2>&1; then
+        warn "缺 glslangValidator（apt: glslang-tools），跳过 tiles"
+        return 0
+      fi
     elif pkg-config --exists sdl2 2>/dev/null; then
       say "  只有 SDL2（老版 CDDA），按老版走"
     else
