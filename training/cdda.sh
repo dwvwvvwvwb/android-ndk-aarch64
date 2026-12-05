@@ -211,10 +211,13 @@ find_ndk_sysroot() {
 mode_android() {
   local tree; tree=$(prepare_tree android)
   say "android: 交叉到 aarch64-linux-android$ANDROID_API"
-  [ -n "$NDK" ] || { warn "没设 ANDROID_NDK_HOME / ANDROID_NDK_ROOT，跳过 android（其余档照常跑）"; return 0; }
+  # 交叉只用 sysroot（纯数据），NDK 里的宿主 clang 一个都不会跑 —— 所以
+  # --sysroot-only 的目录就够，手机上不必装 4.5GB 的完整 NDK。
+  local hint="只要 sysroot 就够: scripts/fetch-ndk.sh --sysroot-only ./ndk-r28b，然后 export ANDROID_NDK_HOME=\$PWD/ndk-r28b"
+  [ -n "$NDK" ] || { warn "没设 ANDROID_NDK_HOME / ANDROID_NDK_ROOT，跳过 android（其余档照常跑）"; say "$hint"; return 0; }
   [ -d "$NDK" ] || { warn "NDK 目录不存在: $NDK，跳过 android"; return 0; }
   local sysroot; sysroot=$(find_ndk_sysroot "$NDK") \
-    || { warn "$NDK 里找不到 NDK sysroot，跳过 android"; return 0; }
+    || { warn "$NDK 里找不到 NDK sysroot，跳过 android"; say "$hint"; return 0; }
   say "  sysroot: $sysroot"
 
   local triple="aarch64-linux-android$ANDROID_API"

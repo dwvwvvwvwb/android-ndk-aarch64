@@ -1,5 +1,26 @@
 # 变更记录
 
+## 2026-12-06（android 训练不需要 NDK 包；fetch-ndk 可只取 sysroot）
+
+「先打 NDK 包再跑 android 档」这条路走不通，而且方向也反了：
+
+`makedk.sh` 的输入是**最终 build 的 `llvm-install`**，它是打包（塞进官方骨架 + strip +
+tar），不是编译。想在手机上打出来，得先在手机上跑完 final build —— 那才真多一遍。
+而 CDDA 的 android 档只读 NDK 的 `sysroot`（头文件 + 目标 `.so/.a`，纯数据），NDK 里的
+`clang`/`llvm-tblgen` 一个都不会被执行，所以官方 x86_64 骨架在 aarch64 手机上本来就够用。
+
+改动：
+
+1. `fetch-ndk.sh --sysroot-only`：只解 `source.properties` + `toolchains/llvm/prebuilt/
+   <prebuilt>/sysroot`，落盘约 1GB（完整包 4.5GB）。留 `.sysroot-only` 标记；之后
+   要完整包时能识别出来并重解。`source.properties` 保留，`pgo.sh` 的 NDK 探测照旧有效。
+2. `cdda.sh`：NDK 没设/找不到 sysroot 时，除了说跳过，还给出「只要 sysroot」的做法。
+3. `sdl3.sh`：android SDL3 跳过时的措辞说清楚 —— CMake 的 Android 平台模块必须要能跑的
+   宿主 clang，CDDA 的 android 档不受影响。
+4. `pgo.sh config`：NDK 为空时补一行 `--sysroot-only` 提示。
+
+- `fetch-ndk-smoke` 12 → 18（sysroot-only 只解一半、幂等、再补成完整包）
+
 ## 2026-12-06（tiles 缺 glslang；android 档拿不到 NDK）
 
 手机实跑暴露三件：

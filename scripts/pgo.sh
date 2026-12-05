@@ -760,6 +760,10 @@ config() {
   printf 'CDDA 档       %s\n' "$CDDA_MODES"
   printf 'SDL3 源码     %s\n' "${SDL3_SRC:-（没找到；tiles 档会因 SDL3 低于 3.4.0 跳过）}"
   printf 'NDK           %s\n' "${ANDROID_NDK_HOME:-（没找到，android 档会跳过）}"
+  # android 档只读 sysroot，不执行 NDK 里的宿主工具，所以手机上拿个
+  # --sysroot-only 的骨架就能采到这一档 profile（不用先打 aarch64 NDK）。
+  [ -n "$ANDROID_NDK_HOME" ] ||
+    printf '              ↑ android 档只要 sysroot: scripts/fetch-ndk.sh --sysroot-only ./ndk-r28b\n'
   echo
   # 目录/文件级的硬校验；找不到时只提示，不在这里退出（preflight 会给出更准确的话）
   for f in "$LLVM_SRC" "$SYSROOT" "$GCC_TOOLCHAIN" "$CDDA_SRC" "$SDL3_SRC" "$ANDROID_NDK_HOME"; do

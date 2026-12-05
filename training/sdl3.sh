@@ -127,8 +127,10 @@ if [ "$TARGET" = android ]; then
   fi
   if [ -z "$NDK_CC" ]; then
     warn "NDK 里没有能在本机运行的 clang（$NDK/toolchains/llvm/prebuilt/*/bin/clang）"
-    warn "官方骨架的 host 工具是 x86_64，aarch64 上执行不了；要交叉先用 scripts/makedk.sh 打出 aarch64 NDK"
-    warn "跳过 android SDL3（host 版与 CDDA 不受影响）"
+    warn "官方骨架的 host 工具是 x86_64，aarch64 上执行不了；CMake 的 Android 平台模块"
+    warn "又必须拿到能跑的宿主 clang，所以跳过 android SDL3（CDDA 的 android 档只读"
+    warn "sysroot，不受影响；训练只要 scripts/fetch-ndk.sh --sysroot-only 就够了）"
+    warn "要编 SDL3 的 android 版才需要 scripts/makedk.sh 打出的 aarch64 NDK"
     exit 0
   fi
 fi

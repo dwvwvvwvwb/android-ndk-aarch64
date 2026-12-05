@@ -51,6 +51,11 @@ CDDA_SRC=~/Cataclysm-DDA CDDA_MODES=curses,tiles scripts/pgo.sh round
 | `tiles` | `make TILES=1 SOUND=1 RELEASE=1` | 需要 SDL3 ≥ 3.4.0；缺了自动跳过，不影响结果 |
 | `android` | `--target=aarch64-linux-android24` + NDK sysroot | 链接基本过不了，只要编过一批 TU 就已经采到 profile |
 
+`android` 档只读 NDK 的 `sysroot`（头文件 + 目标 `.so/.a`，纯数据），NDK 里的
+`clang`/`llvm-tblgen` 一个都不会被执行 —— 所以 `scripts/fetch-ndk.sh --sysroot-only`
+解出来的 1GB 目录就够，不需要先在手机上打出 aarch64 NDK 包（`makedk.sh` 的输入
+恰恰是 build 的产物，它只能排在最后）。
+
 几个实现上的取舍：
 
 - **每种配置一个 git worktree**。CDDA 是原地 make 构建，三档的 `obj/` 不能复用

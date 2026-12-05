@@ -265,7 +265,7 @@ git clone --depth 1 -b release-3.4.10 https://github.com/libsdl-org/SDL_image.gi
 git clone --depth 1 -b release-3.2.2  https://github.com/libsdl-org/SDL_ttf.git    /root/SDL_ttf
 git clone --depth 1 -b release-3.2.6  https://github.com/libsdl-org/SDL_mixer.git  /root/SDL_mixer
 # android 档要 NDK 的 sysroot（纯 target 库；NDK 里的 host 工具是 x86_64，用不上）
-scripts/fetch-ndk.sh
+scripts/fetch-ndk.sh --sysroot-only   # 约 1GB；完整包 4.5GB，手机上没必要
 
 JOBS=4 scripts/pgo.sh config           # CDDA_SRC / ANDROID_NDK_HOME 应自动认出来
 JOBS=4 scripts/pgo.sh round            # 产 pgo-work/profdata/round-1.profdata
@@ -279,7 +279,12 @@ PROFILE_FROM=/path/to/round-1.profdata scripts/pgo.sh build
 有 `~/SDL` 源码时 `training/sdl3.sh` 会先用插桩 clang 把 host 版编出来装上，
 顺便把这几百个 C TU 记进语料；没有源码就自动跳过，不影响其他档。`android` 只要
 sysroot 就能跑，但 NDK 里没有 `ncurses.h`，大部分 TU 编不过（PC 上实测只过 37 个），
-profile 贡献小 —— 不过那是「用这个 NDK 编东西」唯一的直接样本，愿意多下 722MB 就留着。
+profile 贡献小 —— 不过那是「用这个 NDK 编东西」唯一的直接样本，722MB 下载换它值得
+（`--sysroot-only` 解出来只占 1GB，不是 4.5GB）。
+
+`makedk.sh` 不在这条链上：它的输入是 build 的产物，做的是「塞进官方骨架 + strip + tar」，
+不是编译。想在手机上「先打 NDK 包再跑 android 档」是行不通的 —— 打之前得先在手机上
+跑完 final build。android 档要的 sysroot 是纯数据，跟有没有那个包无关。
 
 这里有个容易搞混的点：**编 SDL3 的收益不在「多编了几个 TU」，而在那条编译链本来
 就跑不掉**。tiles 要链接 SDL3，bookworm 又不给，只能自己编；既然一定要编，用插桩

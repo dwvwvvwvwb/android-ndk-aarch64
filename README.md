@@ -321,7 +321,8 @@ git clone --depth 1 -b release-3.2.6  https://github.com/libsdl-org/SDL_mixer.gi
 
 # android 档用官方 NDK 的 **sysroot**（纯 target 库，与宿主架构无关）。
 # NDK 里的 clang/make 是 x86_64 的，手机上跑不了也用不上——我们全程用自己的 clang。
-cd /root/repo && scripts/fetch-ndk.sh     # 722MB 下载，落到 /root/repo/ndk-r28b
+# 所以手机上只要 --sysroot-only（约 1GB，完整包 4.5GB）：
+cd /root/repo && scripts/fetch-ndk.sh --sysroot-only   # 722MB 下载，落到 /root/repo/ndk-r28b
 
 cd /root/repo
 
@@ -359,6 +360,15 @@ PROFILE_FROM=/path/round-1.profdata scripts/pgo.sh build
 clang 编代价一样（PGO 记的是 clang 进程，被编的代码不加任何 flag），不采白不采。
 host 版实测四个库共 314 个 C TU、8 核一分钟内装完（28 MB），aarch64 那份只编本体。
 `training/sdl3.sh` 可以单独跑，`--dry-run` 看它要执行什么。
+
+**`makedk.sh` 不在训练链上，它也不是一遍 build。** 它是「把最终的 `llvm-install`
+塞进官方 NDK 骨架 + strip + 打 tar」，输入是 build 的产物，几分钟的事。所以在手机上
+「先打 NDK 包再跑 android 档」是做不到的——要打就得先在手机上跑完 final build，那才是
+真的多一遍。android 训练档要的只是 sysroot，`--sysroot-only` 下现拿现用。
+
+顺序记成一句话：**训练在哪台机器上采 profile，就在那台机器上把该采的档全采完**；
+PC 只负责 `PROFILE_FROM=... pgo.sh build`（一遍）→ `makedk.sh`（打包）。PC 上再跑
+`round` 才是「跑两遍 build」。
 
 手机上 `scripts/pgo.sh config` 会打印 `commit xxxxxxxx`，和 PC 上那份对一眼就知道
 源码是否一致。cernet 镜像我实测过 `llvmorg-19.1.7` 解析到 `cd708029e0b2`，与 GitHub
