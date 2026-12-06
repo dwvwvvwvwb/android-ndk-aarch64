@@ -54,12 +54,37 @@ printf '#!/bin/sh\nexit 0\n' > "$BIN/clang-tblgen-19"
 # 「  /abs/path.cpp;_ZN...」。默认什么都不输出，免得影响别的用例。
 cat > "$BIN/llvm-profdata-19" <<'EOF'
 #!/usr/bin/env bash
-[ "${1:-}" = show ] || exit 0
-[ -n "${FAKE_PROF_ROOT:-}" ] || exit 0
-for f in foo bar; do
-  printf '  %s/llvm/lib/Target/AArch64/Foo.cpp;_ZN12_GLOBAL__N_1%d%sEv\n' \
-    "$FAKE_PROF_ROOT" "${#f}" "$f"
-done
+# 够用就行的假 profdata：
+#   show --all-functions FILE  打印两条带绝对路径的本地符号（格式照真货）
+#   merge --remapping-file=M -o OUT IN  复制 IN，打上 RELOCATED 标记并附上映射表
+cmd=${1:-}; shift || true
+case $cmd in
+  show)
+    f=${!#}
+    root=${FAKE_PROF_ROOT:-}
+    if grep -q RELOCATED "$f" 2>/dev/null; then root=${FAKE_PROF_NEW:-}; fi
+    [ -n "$root" ] || exit 0
+    printf '  %s/llvm/lib/Target/AArch64/Foo.cpp;_ZN12_GLOBAL__N_13fooEv:\n' "$root"
+    printf '  %s/llvm/lib/Target/AArch64/Foo.cpp;_ZN12_GLOBAL__N_13barEv:\n' "$root"
+    printf '  main:\n'
+    ;;
+  merge)
+    out=""; map=""; skip=0; inputs=()
+    for a in "$@"; do
+      if [ "$skip" = 1 ]; then skip=0; out=$a; continue; fi
+      case $a in
+        -o) skip=1 ;;
+        --remapping-file=*) map=${a#*=} ;;
+        -*) ;;
+        *) inputs+=("$a") ;;
+      esac
+    done
+    [ -n "$out" ] || exit 0
+    if [ ${#inputs[@]} -gt 0 ]; then cp "${inputs[0]}" "$out" 2>/dev/null || : > "$out"; fi
+    echo RELOCATED >> "$out"
+    [ -n "$map" ] && cat "$map" >> "$out"
+    ;;
+esac
 exit 0
 EOF
 
@@ -266,17 +291,25 @@ check "PROFILE_FROM 时不引用 round-2.profdata"   "! grep -q 'round-2.profdat
   && bad "PROFILE_FROM 指向不存在的文件却成功了"
 check "PROFILE_FROM 不存在时报错退出"            "grep -q 'PROFILE_FROM 指向的文件不存在' \"$T/dryext2.log\""
 
-# 跨机器：profile 里的本地符号记着训练机的绝对路径。目录不同 → 这些计数被
-# llvm-profdata 静默丢掉（不报错），所以 build 前必须自己数出来并给出修法。
-( cd "$ROOT" && WORK=$T/pgo-paths PROFILE_FROM=$T/ext.profdata \
-    FAKE_PROF_ROOT=/nonexistent/trainer/llvm-project \
-    scripts/pgo.sh build --rounds 2 --dry-run > "$T/drypaths.log" 2>&1 ) || true
-check "profile 源码路径不一致时警告"              "grep -q '源码路径在本机不存在' \"$T/drypaths.log\""
-check "警告里给出软链接的修法"                    "grep -q 'sudo ln -s' \"$T/drypaths.log\""
-( cd "$ROOT" && WORK=$T/pgo-paths2 PROFILE_FROM=$T/ext.profdata PGO_CHECK_PATHS=0 \
-    FAKE_PROF_ROOT=/nonexistent/trainer/llvm-project \
-    scripts/pgo.sh build --rounds 2 --dry-run > "$T/drypaths2.log" 2>&1 ) || true
-check "PGO_CHECK_PATHS=0 关掉该检查"              "! grep -q '源码路径在本机不存在' \"$T/drypaths2.log\""
+# 跨机器：profile 里的本地符号记着训练机的绝对路径（这台机器上没有），
+# 那些计数会被 llvm-profdata 静默丢掉。默认做法是把前缀改写成 LLVM_SRC ——
+# 不用 sudo、不用搬源码、不用 chmod /root。
+( cd "$ROOT" && WORK=$T/pgo-reloc PROFILE_FROM=$T/ext.profdata \
+    FAKE_PROF_ROOT=/nonexistent/trainer/llvm-project FAKE_PROF_NEW=$T/src \
+    scripts/pgo.sh build --rounds 2 --dry-run > "$T/reloc.log" 2>&1 ) || true
+check "源码根不存在时自动改写 profile"            "grep -q '条本地符号的前缀' \"$T/reloc.log\""
+check "改写后改用 relocated 那份构建"             "grep -q \"LLVM_PROFDATA_FILE=$T/pgo-reloc/profdata/ext.relocated.profdata\" \"$T/reloc.log\""
+check "映射表是「旧名 新名」两列"                 "[ \"\$(awk '{print NF}' \"$T/pgo-reloc/profdata/.remap.txt\" | sort -u)\" = 2 ]"
+check "映射表里的新名指向 LLVM_SRC"               "grep -q \"$T/src/llvm/lib/\" \"$T/pgo-reloc/profdata/.remap.txt\""
+( cd "$ROOT" && WORK=$T/pgo-reloc2 PROFILE_FROM=$T/ext.profdata PGO_RELOCATE=0 \
+    FAKE_PROF_ROOT=/nonexistent/trainer/llvm-project FAKE_PROF_NEW=$T/src \
+    scripts/pgo.sh build --rounds 2 --dry-run > "$T/reloc2.log" 2>&1 ) || true
+check "PGO_RELOCATE=0 只警告不改写"               "grep -q '会被静默丢弃' \"$T/reloc2.log\""
+check "不改写时仍用原 profile"                    "grep -q \"LLVM_PROFDATA_FILE=$T/ext.profdata\" \"$T/reloc2.log\""
+( cd "$ROOT" && WORK=$T/pgo-reloc3 PROFILE_FROM=$T/ext.profdata PGO_CHECK_PATHS=0 \
+    FAKE_PROF_ROOT=/nonexistent/trainer/llvm-project FAKE_PROF_NEW=$T/src \
+    scripts/pgo.sh build --rounds 2 --dry-run > "$T/reloc3.log" 2>&1 ) || true
+check "PGO_CHECK_PATHS=0 完全不检查"              "! grep -q '检查 profile 里记录的源码路径' \"$T/reloc3.log\""
 
 # 复用以前编过的 WORK 时 final-pgo 的 stamp 会让这一步直接跳过，外部 profile
 # 白拷 —— 必须说出来，不然「build 一秒结束」会让人以为成功了。

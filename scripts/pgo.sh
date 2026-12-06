@@ -57,7 +57,8 @@
 #   LTO=thin                       最终构建的 LTO（thin/full/off，默认 thin，对齐官方 +lto）
 #   LTO_LINK_JOBS=<n>              ThinLTO 链接并行度；默认 min(JOBS/2, 4)，防 OOM
 #   PGO_WARN_MISMATCH=0            关掉 hash mismatch 警告（默认不关）
-#   PGO_CHECK_PATHS=0              build 前不检查 profile 里的源码路径（默认检查）
+#   PGO_CHECK_PATHS=0              build 前不检查/改写 profile 里的源码路径
+#   PGO_RELOCATE=0                 不自动改写 profile 里的源码前缀（默认改写）
 #   PROFILE_FROM=<profdata>        build 直接用这份 profile，代替 WORK/profdata/round-N
 #                                  （用于「aarch64 机器上原生训练、拷回来只做构建」）
 #   TARGETS=AArch64;ARM            最终产物编哪些后端（shell 里要加引号）
@@ -77,7 +78,7 @@ PROG=$(basename "$0")
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 
 # 记下哪些参数是用户显式传进来的，config 子命令好标来源
-_ENV_KEYS=" $(env | sed -n 's/^\(LLVM_SRC\|TARGETS\|TARGET_TRIPLE\|SYSROOT\|GCC_TOOLCHAIN\|MUSL_ROOT\|CDDA_SRC\|CDDA_MODES\|ANDROID_NDK_HOME\|LLVM_BOOTSTRAP\|VP_COUNTERS\|OPT_FLAGS\|PGO_WARN_MISMATCH\|PGO_CHECK_PATHS\|WORK\)=.*/\1/p' | tr '\n' ' ') "
+_ENV_KEYS=" $(env | sed -n 's/^\(LLVM_SRC\|TARGETS\|TARGET_TRIPLE\|SYSROOT\|GCC_TOOLCHAIN\|MUSL_ROOT\|CDDA_SRC\|CDDA_MODES\|ANDROID_NDK_HOME\|LLVM_BOOTSTRAP\|VP_COUNTERS\|OPT_FLAGS\|PGO_WARN_MISMATCH\|PGO_CHECK_PATHS\|PGO_RELOCATE\|WORK\)=.*/\1/p' | tr '\n' ' ') "
 src_of() { case "$_ENV_KEYS" in *" $1 "*) echo 环境变量 ;; *) echo 默认/探测 ;; esac; }
 
 # ---------------------------------------------------------------- 默认参数
@@ -705,44 +706,104 @@ check_opt_consistency() {
        $WORK/stamp/train-build-r1.done 后重跑 round。"
 }
 
-# 本地符号（static、匿名命名空间）的 profile 名是「源码绝对路径;mangled」，
-# 也就是 profile 里记着训练机上的目录。换机器时把 llvm-project 放到别处，
-# 这些条目全部对不上，而 llvm-profdata 一声不吭地把计数丢掉 —— 表现是
-# 「PGO 似乎生效了，但目标后端里的静态辅助函数一点没优化」。
-# build 前数一遍，比编完一小时才发现强。
-check_profile_paths() {  # $1=profdata
-  local pd=$1 prof t n=0 miss=0 sample='' p root
-  [ "${PGO_CHECK_PATHS-1}" = 0 ] && return 0
-  [ -f "$pd" ] || return 0
-  prof=$(command -v llvm-profdata-19 || command -v llvm-profdata || true)
-  [ -n "$prof" ] || { echo "  （没有宿主 llvm-profdata，跳过「profile 源码路径」检查）"; return 0; }
-  t=$(mktemp 2>/dev/null) || return 0
-  echo "  检查 profile 里记录的源码路径（本地符号，几秒）"
+# 本地符号（static、匿名命名空间）的 profile 名是「源码绝对路径 + 函数名」，
+# 也就是 profile 里记着训练机上的目录。换机器后目录不同，这些条目全部对不上，
+# 而 llvm-profdata 一声不吭地丢掉计数 —— 表现是「PGO 似乎生效了，但目标后端里
+# 的静态辅助函数一点没优化」。
+#
+# 修法不是把源码搬过去（要 root、还可能得 chmod /root），而是把 profile 里的
+# 前缀改写成本机路径：llvm-profdata merge --remapping-file，写一份新文件，
+# 原来那份不动。改完自己再验一遍，没改成功就退回原文件并说明。
+prof_tool() { command -v llvm-profdata-19 || command -v llvm-profdata || true; }
+
+# 从 --all-functions 的输出里认出「源码根」。本地符号的名字形如
+#   /root/llvm-project/llvm/lib/Target/AArch64/X.cpp;<mangled>
+# 分隔符在不同版本/不同输出模式下有 ; 和 : 两种，所以不按分隔符切，而是找
+# 最后一个 /llvm/ /clang/ 这类锚点，前面的就是源码根 —— 两种格式都吃。
+profile_roots() {  # $1=profdata $2=profdata 工具
+  "$2" show --all-functions "$1" 2>/dev/null | awk '
+    /^  \// {
+      line = substr($0, 3)
+      n = split(line, p, "/")
+      idx = 0
+      for (i = 2; i <= n; i++)
+        if (p[i] ~ /^(llvm|clang|lld|compiler-rt|libcxx|libcxxabi|runtimes)$/) idx = i
+      if (idx > 1) {
+        r = ""
+        for (i = 2; i < idx; i++) r = r "/" p[i]
+        cnt[r]++
+      }
+    }
+    END { for (r in cnt) printf "%d %s\n", cnt[r], r }' | sort -rn
+}
+
+# 输出「最终该用哪一份 profdata」。正常情况下就是入参本身。
+prepare_profile() {  # $1=profdata
+  local pd=$1 prof roots out map m left cnt root oldroot='' nbad=0
+  if [ ! -f "$pd" ] || [ "${PGO_CHECK_PATHS-1}" = 0 ]; then printf '%s\n' "$pd"; return; fi
+  prof=$(prof_tool)
+  if [ -z "$prof" ]; then
+    echo "  （没有宿主 llvm-profdata，跳过源码路径检查）" >&2
+    printf '%s\n' "$pd"; return
+  fi
+  echo "  检查 profile 里记录的源码路径（本地符号，几秒）" >&2
+  roots=$(profile_roots "$pd" "$prof" || true)
+  if [ -z "$roots" ]; then
+    echo "  profile 里没有带路径的本地符号（或这份 llvm-profdata 读不了），跳过" >&2
+    printf '%s\n' "$pd"; return
+  fi
+  while read -r cnt root; do
+    [ -n "${root:-}" ] || continue
+    if [ -d "$root" ]; then
+      echo "  $cnt 个本地符号：$root（存在）" >&2
+    else
+      echo "  $cnt 个本地符号：$root（本机没有）" >&2
+      nbad=$((nbad + 1)); [ -z "$oldroot" ] && oldroot=$root
+    fi
+  done <<EOF
+$roots
+EOF
+  [ -n "$oldroot" ] || { echo "  源码路径都对得上" >&2; printf '%s\n' "$pd"; return; }
+
+  out=$WORK/profdata/$(basename "${pd%.profdata}").relocated.profdata
+  if [ "$nbad" -gt 1 ] || [ "${PGO_RELOCATE-1}" = 0 ] || [ ! -d "${LLVM_SRC:-}/llvm" ]; then
+    warn "profile 记的源码根 $oldroot 在本机不存在，那些函数的计数会被静默丢弃。"
+    warn "两种修法：把源码放到同一路径（软链接，需要 root）；或者让脚本改写 profile："
+    warn "    LLVM_SRC=<同一份 llvm-project> scripts/pgo.sh build"
+    warn "（上面第二条默认就会做，现在没做是因为有多个缺失根，或 PGO_RELOCATE=0，"
+    warn "  或 LLVM_SRC 没设/不是一个 llvm-project）"
+    printf '%s\n' "$pd"; return
+  fi
+  if [ -f "$out" ] && [ "$out" -nt "$pd" ]; then
+    echo "  已改写过的 profile: $out" >&2; printf '%s\n' "$out"; return
+  fi
+
+  mkdir -p "$WORK/profdata"
+  map=$WORK/profdata/.remap.txt
   "$prof" show --all-functions "$pd" 2>/dev/null \
-    | sed -n 's|^  \(/[^;]*\);.*$|\1|p' | sort -u > "$t" || true
-  n=$(wc -l < "$t" | tr -d ' ')
-  while IFS= read -r p; do
-    [ -e "$p" ] && continue
-    miss=$((miss + 1)); [ -z "$sample" ] && sample=$p
-  done < "$t"
-  rm -f "$t"
-  if [ "${n:-0}" -eq 0 ]; then
-    echo "  profile 里没有带路径的本地符号（或这份 llvm-profdata 读不了），跳过"
-    return 0
+    | sed -n 's/^  \(.*\):$/\1/p' | grep -F "$oldroot/" \
+    | awk -v o="$oldroot" -v n="$LLVM_SRC" '{ print $0, n substr($0, length(o) + 1) }' > "$map" || true
+  m=$(wc -l < "$map" | tr -d ' ')
+  if [ "${m:-0}" -eq 0 ]; then
+    warn "没能从 profile 里取出 $oldroot 前缀的本地符号，跳过改写"
+    printf '%s\n' "$pd"; return
   fi
-  if [ "$miss" -eq 0 ]; then
-    echo "  $n 个本地符号的源码路径都能对上"
-    return 0
+  mkdir -p "$WORK/logs"
+  rm -f "$out"
+  if ! "$prof" merge --remapping-file="$map" -o "$out" "$pd" >/dev/null 2>"$WORK/logs/profile-relocate.log"; then
+    warn "改写 profile 失败（见 $WORK/logs/profile-relocate.log），退回原文件"
+    printf '%s\n' "$pd"; return
   fi
-  root=$(printf '%s\n' "$sample" | sed 's|/llvm/.*|/llvm|')
-  root=$(dirname "$root")
-  warn "profile 里 $n 个本地符号（static / 匿名命名空间）中有 $miss 个的源码路径在本机不存在。"
-  warn "它们记的是训练机上的路径，例如: $sample"
-  warn "这些函数的计数会被静默丢弃（llvm-profdata 不报错）。要让目标后端里的静态"
-  warn "辅助函数也吃到 profile，得让源码路径一致 —— 软链接就够，不用重新克隆:"
-  warn "    sudo ln -s $LLVM_SRC $root    # /root 不可穿越时再 sudo chmod 711 /root"
-  warn "    LLVM_SRC=$root scripts/pgo.sh build --rounds N"
-  warn "认了这份损失也行：PGO_CHECK_PATHS=0 关掉本检查，其余函数照常吃 profile。"
+  # 自验：改完还残留旧根，说明分隔符/名字格式和我猜的不一样，别拿它编一小时
+  left=$("$prof" show --all-functions "$out" 2>/dev/null | grep -cF "  $oldroot/" || true)
+  if [ "${left:-0}" -gt 0 ]; then
+    warn "profile 改写后仍有 $left 条带 $oldroot —— 格式和预期不同，退回原文件"
+    warn "那就只能让源码路径一致：sudo ln -s $LLVM_SRC $oldroot（再 sudo chmod 711 /root）"
+    rm -f "$out"
+    printf '%s\n' "$pd"; return
+  fi
+  echo "  已把 $m 条本地符号的前缀 $oldroot 改写为 $LLVM_SRC -> $out" >&2
+  printf '%s\n' "$out"
 }
 
 final_build() {
@@ -757,7 +818,7 @@ final_build() {
     return
   fi
   check_opt_consistency
-  check_profile_paths "$pd"
+  pd=$(prepare_profile "$pd")
   [ "$DRY" = 1 ] || rm -rf "$fbuild" "$fout"
   # --gcc-toolchain 必须同时给 C 和 CXX：CMake 的 CMakeTestCCompiler 用 C 编译器
   # 做第一次链接探测，只给 CXX 的话探测必挂（crtbeginT.o / -lgcc 找不到），

@@ -1,5 +1,25 @@
 # 变更记录
 
+## 2026-12-06（源码路径不一致：直接改写 profile，别去动 /root）
+
+53 号只是把「profile 里的路径和本机对不上」这件事报出来，给的修法是
+`sudo ln -s` + `chmod 711 /root`。`chmod 711 /root` 确实难看，重新克隆也是一遍
+全量下载。改成不改动文件系统：
+
+- `llvm-profdata show --all-functions` 找出带绝对路径的内部链接函数，
+  生成 `旧名 新名` 映射表，`llvm-profdata merge --remapping-file` 出一份
+  `<WORK>/profdata/round-N.relocated.profdata`，原文件不动；
+- 改完再 `show` 一遍，旧前缀还有残留（说明名字格式和预期不同）就删掉改好的
+  那份、退回原文件，并说明只能靠软链接 —— 不拿一份半残的 profile 去编一小时；
+- 认根不认分隔符：本地符号名在不同版本里有 `/路径;名字` 和 `/路径:名字` 两种，
+  用「最后一个 `/llvm/`、`/clang/` 锚点」切，两种都吃；
+- `PGO_RELOCATE=0` 只检查不改写，`PGO_CHECK_PATHS=0` 连检查都跳过。
+
+用真 llvm-profdata 验过：映射表两列、改名后旧前缀 0 条、新前缀 2 条。
+
+- `pgo-smoke` 70 → 74（自动改写、改用 relocated 那份、映射表格式、两个开关）
+- README / `docs/pgo-bolt.md`：PC 侧改成 `LLVM_SRC=... pgo.sh build`，删掉 sudo 那段
+
 ## 2026-12-06（跨机器用 profile：源码路径要对上，旧的 WORK 会假装编过）
 
 手机（`/root/llvm-project`）采的 profile 拿到 PC（`/home/xxx/llvm-project`）上构建，

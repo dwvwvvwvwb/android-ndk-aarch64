@@ -290,19 +290,20 @@ pgo-work/train-build-r1/bin/llvm-profdata show --all-functions \
   pgo-work/profdata/round-1.profdata | grep '^  /' | cut -d';' -f1 | sort -u | head -3
 ```
 
-输出的前缀（通常是 `/root/llvm-project`）就是 PC 上必须用的路径 —— 把源码放在同一个
-绝对位置最省事，做不到就软链接一个（不用重新克隆、也不用 root 身份构建）：
+输出的前缀（通常是 `/root/llvm-project`）就是 profile 里记着的路径。**不用搬源码、
+不用 sudo、也不用 chmod `/root`** —— `build` 会自己把它改写成你的路径：
 
 ```bash
-# PC 上源码在 ~/llvm-project，profile 里记的是 /root/llvm-project
-sudo ln -s ~/llvm-project /root/llvm-project
-sudo chmod 711 /root          # 只允许穿越、不允许列目录，否则非 root 进不去
-LLVM_SRC=/root/llvm-project PROFILE_FROM=... scripts/pgo.sh build
+LLVM_SRC=~/llvm-project PROFILE_FROM=/path/round-1.profdata scripts/pgo.sh build
 ```
 
-`build` 会自动做这项检查：拿 `llvm-profdata show --all-functions` 把带路径的本地符号
-数一遍，凡是在本机找不到的都算出来，并直接打印上面那条软链接命令。不想看可以
-`PGO_CHECK_PATHS=0`。
+做的事：拿 `llvm-profdata show --all-functions` 找到带路径的本地符号，生成
+`旧名 新名` 的映射表，`llvm-profdata merge --remapping-file` 出一份
+`<WORK>/profdata/round-1.relocated.profdata`（原文件不动），再回头确认旧前缀已经
+清零，清零不了就退回原文件并让你改成软链接。`PGO_RELOCATE=0` 只检查不改写，
+`PGO_CHECK_PATHS=0` 连检查也跳过。
+
+改名的只是「内部链接函数」这一类条目，外部链接的函数名里本来就没有路径，不受影响。
 
 手机上三档的可用性不一样：`curses` 直接能跑（`libncurses-dev` 在依赖里）；
 `tiles` 要 SDL3 ≥ 3.4（还有 SDL3_image / SDL3_ttf / SDL3_mixer），bookworm 一个都不带 ——
