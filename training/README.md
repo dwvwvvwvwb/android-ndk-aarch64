@@ -67,6 +67,10 @@ CDDA_SRC=~/Cataclysm-DDA CDDA_MODES=curses,tiles scripts/pgo.sh round
   （你说的没错，编译缓存基本不通用），worktree 让它们互不干扰，又只多出源码文本。
 - **android 档允许失败**。交叉链接要 SDL3-android 的预编译库，本来就不可能过；
   但 profile 只关心 clang 编 TU 的时候跑了哪些代码，编到哪算哪。
+- **aim 是 `$(OBJS)`，不是 `all`**。`all` 附带 `style-json`（`json_formatter.cgi`）和
+  `zzip`，这两个是「在本机跑」的小工具；用交叉 clang 编出来是 android 二进制，
+  在 Termux 上执行会报 `cannot locate symbol _ZTTNSt6__ndk1...`，几百条干扰。
+  android 档因此显式 `make cataclysm LINTJSON=0 ASTYLE=0 TESTS=0`。
 - **不跑产物**。`cataclysm` 跑起来记录的是 cataclysm 的 profile，对 clang 的
   profile 没有任何贡献，纯属浪费时间。
 

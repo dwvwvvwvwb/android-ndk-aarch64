@@ -1,5 +1,21 @@
 # 变更记录
 
+## 2026-12-06（android 档不该编宿主工具）
+
+android 档的日志里几百条 `json_formatter.cgi` 的 `cannot locate symbol
+_ZTTNSt6__ndk114basic_ifstream...` 和 `jstyle-check-stamp` 失败，根因是默认目标
+`all`：
+
+- `all: version prefix $(CHECKS) $(TARGET) $(L10N) $(TESTSTARGET) $(ZZIP_BIN) ...`
+- `RELEASE=1` 时 `LINTJSON` 默认 1 → `CHECKS += style-json` → 要 `tools/format/json_formatter.cgi`；
+  `zzip` 同理。这两个都是**在本机跑**的小工具，用 `--target=aarch64-linux-android24`
+  的 clang 编出来就是 android 二进制，执行时动态链接器（Termux 的 libc++）找不到
+  `std::__ndk1` 的符号。
+
+android 档改成显式目标 `cataclysm` + `LINTJSON=0`：只编 `$(OBJS)`，不碰
+`CHECKS`/`zzip`/`L10N`/`tests`。链接仍会失败（缺 curses/SDL3-android），那是预期的
+partial ok。
+
 ## 2026-12-06（android 交叉缺 builtins / libunwind；astyle 与 tests 的噪音）
 
 android 档的日志里两件事：

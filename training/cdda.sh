@@ -285,12 +285,21 @@ mode_android() {
   # 链接基本不可能过（缺 SDL3-android / 本地化资源），所以允许失败：
   # 只要有一批 TU 编过，clang 的 profile 就已经采到了。
   local log=$OUT/android.log rc=0
+  # 显式给目标 cataclysm，不要默认的 all：all 会额外编
+  #   - style-json（LINTJSON 默认 1）→ 用交叉 clang 编出 json_formatter.cgi，
+  #     然后当宿主程序执行 → "cannot locate symbol _ZTTNSt6__ndk1..."
+  #   - zzip（另一个宿主工具，同样编成 android 二进制跑不了）
+  #   - $(L10N)、tests
+  # 这三类都是「在本机跑的小工具」，跨到 android 必然跑不起来，和采 profile
+  # 毫无关系的几百条报错就是这么来的。cataclysm 只依赖 $(OBJS)，干净。
+  local args=(cataclysm RELEASE=1 LOCALIZE=0 CLANG=1 ASTYLE=0 TESTS=0 LINTJSON=0
+              "CC=${cc[*]}" "CXX=${ccx[*]}" LDFLAGS=-fuse-ld=lld)
   if [ "$DRY" = 1 ]; then
-    printf '  $ (cd %s && make -j%s ... CC="%s" CXX="%s")\n' "$tree" "$JOBS" "${cc[*]}" "${ccx[*]}"
+    printf '  $ (cd %s && make -j%s -k %s CC="%s" CXX="%s" LDFLAGS=-fuse-ld=lld)\n' \
+      "$tree" "$JOBS" "${args[*]:0:7}" "${cc[*]}" "${ccx[*]}"
     return 0
   fi
-  ( cd "$tree" && make -j "$JOBS" -k RELEASE=1 LOCALIZE=0 CLANG=1 ASTYLE=0 TESTS=0 \
-      CC="${cc[*]}" CXX="${ccx[*]}" LDFLAGS="-fuse-ld=lld" ) >"$log" 2>&1 || rc=$?
+  ( cd "$tree" && make -j "$JOBS" -k "${args[@]}" ) >"$log" 2>&1 || rc=$?
   local objs
   objs=$(find "$tree/obj" -name '*.o' 2>/dev/null | wc -l)
   if [ "$objs" -gt 0 ]; then

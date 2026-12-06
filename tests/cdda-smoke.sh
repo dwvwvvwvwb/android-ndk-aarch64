@@ -73,8 +73,14 @@ out=$(ANDROID_NDK_HOME=$TMP/ndk "$CDDA" --src "$SRC" --out "$TMP/ndkout" --modes
 check "给了有效 NDK 就编 android 档" 'echo "$out" | grep -q -- "--target=aarch64-linux-android"'
 check "有 NDK 时不再提示跳过" '! echo "$out" | grep -q "跳过 android"'
 # -fuse-ld=lld 放进 CC/CXX 会污染每个 -c 编译，CDDA 开着 -Werror，整档必挂。
-check "android 档的 CC/CXX 不带 -fuse-ld" '! echo "$out" | grep -q "fuse-ld=lld.*Wno-unused\|Wno-unused.*fuse-ld=lld"'
+check "android 档的 CC/CXX 不带 -fuse-ld" \
+  '! echo "$out" | grep -qE "(CC|CXX)=\"[^\"]*fuse-ld"'
 check "CC/CXX 带 -Wno-unused-command-line-argument" 'echo "$out" | grep -q -- "-Wno-unused-command-line-argument"'
+# 默认目标 all 会连 style-json / zzip 一起编：它们是「在本机跑」的小工具，
+# 用交叉 clang 编出来是 android 二进制，执行时必然报 cannot locate symbol。
+check "android 档只要 cataclysm，不编 all 的宿主工具" \
+  'echo "$out" | grep -q -- "-k cataclysm " && ! echo "$out" | grep -q -- "-k all"'
+check "android 档关掉 json 风格检查（LINTJSON=0）" 'echo "$out" | grep -q "LINTJSON=0"'
 
 # --- android runtime 接线 ---------------------------------------------------
 # clang 19 按 <资源目录>/lib/<归一化 triple>/ 找 builtins 与 libunwind，名字还去掉了
