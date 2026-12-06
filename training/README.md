@@ -56,6 +56,11 @@ CDDA_SRC=~/Cataclysm-DDA CDDA_MODES=curses,tiles scripts/pgo.sh round
 解出来的 1GB 目录就够，不需要先在手机上打出 aarch64 NDK 包（`makedk.sh` 的输入
 恰恰是 build 的产物，它只能排在最后）。
 
+唯一的例外是**链接**：交叉到 android 时 clang 强制 `--rtlib=compiler-rt`，要
+`libclang_rt.builtins` 和 `libunwind`，自编译的 clang 资源目录里没有。`cdda.sh`
+会从 NDK 的 `lib/clang/*/lib/linux/` 把这两样链成 clang 要的名字；`--sysroot-only`
+的骨架没有它们，所以那一档只能编、链接会失败 —— profile 照样采到。
+
 几个实现上的取舍：
 
 - **每种配置一个 git worktree**。CDDA 是原地 make 构建，三档的 `obj/` 不能复用

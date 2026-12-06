@@ -22,8 +22,11 @@ SRC=$TMP/CDDA
 mkdir -p "$SRC/src" "$SRC/doc/c++"
 cat > "$SRC/Makefile" <<'EOF'
 CXX ?= c++
-all:
+all: cataclysm
+cataclysm: version prefix
 	$(CXX) -c src/main.cpp -o main.o
+version prefix:
+	@:
 EOF
 printf 'int main(){return 0;}\n' > "$SRC/src/main.cpp"
 printf '#define VERSION "0.H-test"\n' > "$SRC/src/version.h"
@@ -54,7 +57,7 @@ out=$("$CDDA" --src "$SRC" --out "$TMP/out" --modes curses,tiles --dry-run 2>&1)
 check "dry-run 退出码 0" '[ "$rc" = 0 ]'
 check "读到版本号" 'echo "$out" | grep -q "0.H-test"'
 check "curses 档不传 TILES=0（ifdef 会误判为开）" \
-  'echo "$out" | grep -q "RELEASE=1 LOCALIZE=0 CLANG=1 CC=clang" && ! echo "$out" | grep -q "TILES=0"'
+  'echo "$out" | grep -q "RELEASE=1 LOCALIZE=0 CLANG=1 ASTYLE=0 TESTS=0 CC=clang" && ! echo "$out" | grep -q "TILES=0"'
 check "tiles 档带 TILES=1 SOUND=1" 'echo "$out" | grep -q "TILES=1 SOUND=1"'
 check "curses 和 tiles 用不同 worktree" \
   'echo "$out" | grep -q "worktree add.*out/curses" && echo "$out" | grep -q "worktree add.*out/tiles"'
@@ -72,6 +75,32 @@ check "有 NDK 时不再提示跳过" '! echo "$out" | grep -q "跳过 android"'
 # -fuse-ld=lld 放进 CC/CXX 会污染每个 -c 编译，CDDA 开着 -Werror，整档必挂。
 check "android 档的 CC/CXX 不带 -fuse-ld" '! echo "$out" | grep -q "fuse-ld=lld.*Wno-unused\|Wno-unused.*fuse-ld=lld"'
 check "CC/CXX 带 -Wno-unused-command-line-argument" 'echo "$out" | grep -q -- "-Wno-unused-command-line-argument"'
+
+# --- android runtime 接线 ---------------------------------------------------
+# clang 19 按 <资源目录>/lib/<归一化 triple>/ 找 builtins 与 libunwind，名字还去掉了
+# -<arch>-android 后缀。这里用假 clang + 假 NDK 验 link_android_runtimes 的接线。
+echo "== android runtime 接线"
+say(){ :; }
+warn(){ printf 'WARN %s\n' "$*" >&2; }
+eval "$(sed -n '/^link_android_runtimes() {/,/^}/p' "$CDDA")"
+FRES=$TMP/fakeres; mkdir -p "$FRES"
+cat > "$TMP/fcc" <<EOF
+#!/usr/bin/env bash
+case "\$1" in
+  -print-resource-dir) echo "$FRES" ;;
+  --target=*) echo aarch64-unknown-linux-android24 ;;
+esac
+EOF
+chmod +x "$TMP/fcc"
+FNDK=$TMP/fndk/toolchains/llvm/prebuilt/linux-x86_64/lib/clang/19
+mkdir -p "$FNDK/lib/linux/aarch64"
+: > "$FNDK/lib/linux/libclang_rt.builtins-aarch64-android.a"
+: > "$FNDK/lib/linux/aarch64/libunwind.a"
+check "link_android_runtimes 成功" 'link_android_runtimes "$TMP/fcc" aarch64-linux-android24 "$TMP/fndk"'
+FSY=$FRES/lib/aarch64-unknown-linux-android24
+check "builtins 链到归一化 triple 目录" '[ -f "$FSY/libclang_rt.builtins.a" ]'
+check "libunwind 也链上了" '[ -f "$FSY/libunwind.a" ]'
+check "只有 sysroot 时给出说明并失败" '! link_android_runtimes "$TMP/fcc" aarch64-linux-android24 "$TMP/nort" 2>/dev/null'
 
 # --- 真建 worktree ---------------------------------------------------------
 echo "== worktree 隔离"

@@ -145,10 +145,12 @@ mode_curses() {
   if ! pkg-config --exists ncursesw 2>/dev/null && [ "$DRY" = 0 ]; then
     warn "pkg-config 找不到 ncursesw，构建很可能失败；先跑 scripts/deps-debian.sh --install --cdda"
   fi
-  # 不传 TILES/ASTYLE/CCACHE：CDDA 的 Makefile 用 ifdef 判它们，
-  # 写成 TILES=0 也算"定义了"，会误开 tiles 分支。
-  make_native "$tree" \
-    RELEASE=1 LOCALIZE=0 CLANG=1 \
+  # 不传 TILES/CCACHE：CDDA 的 Makefile 用 ifdef 判它们，写成 TILES=0 也算"定义了"，
+  # 会误开 tiles 分支。ASTYLE/TESTS 是 ifeq 比值的，可以显式关：
+  # ASTYLE=0 省掉那条「does not have astyle」；TESTS=0 不编 tests（它们只为跑
+  # 单元测试，链接命令还更短，容易挂）。
+  make_native "$tree" version prefix cataclysm \
+    RELEASE=1 LOCALIZE=0 CLANG=1 ASTYLE=0 TESTS=0 \
     CC="$CLANG" CXX="$CLANGXX" || {
       tail -30 "$OUT/curses.log" >&2
       die "curses 构建失败（完整日志 $OUT/curses.log）"
@@ -194,7 +196,7 @@ mode_tiles() {
   # 两个 phony 是 all 的第一批依赖，负责生成 version.h / prefix.h，新 worktree
   # 里必须带上（它们是空目标，代价为零）。
   make_native "$tree" version prefix cataclysm-tiles \
-    RELEASE=1 LOCALIZE=0 CLANG=1 TILES=1 SOUND=1 \
+    RELEASE=1 LOCALIZE=0 CLANG=1 ASTYLE=0 TILES=1 SOUND=1 \
     CC="$CLANG" CXX="$CLANGXX" || {
       tail -30 "$OUT/tiles.log" >&2
       warn "tiles 主程序构建失败，跳过（curses 的 profile 已经够用）"
@@ -212,6 +214,41 @@ find_ndk_sysroot() {
   return 1
 }
 
+# 交叉到 android 时 clang 强制 --rtlib=compiler-rt：链接要 libclang_rt.builtins
+# 和 libunwind。我们用的是自己编的 clang（只带 clang;lld），资源目录里没有这两样；
+# NDK 自带的那份在 <ndk>/toolchains/llvm/prebuilt/*/lib/clang/*/lib/linux/。
+# 而 clang 19 按 <资源目录>/lib/<归一化 triple>/ 去找，还去掉了 -<arch> 后缀，
+# 于是 ld.lld 报「cannot open .../lib/aarch64-unknown-linux-android24/
+# libclang_rt.builtins.a」和「unable to find -l:libunwind.a」。这里把 NDK 的
+# 链接成它要的名字，不复制、不改 NDK。
+link_android_runtimes() {  # $1=clang $2=aarch64-linux-androidNN $3=NDK
+  local cc=$1 t=$2 ndk=$3 res triple dir d ndkres b u
+  res=$("$cc" -print-resource-dir 2>/dev/null) || return 1
+  triple=$("$cc" --target="$t" -print-target-triple 2>/dev/null) || return 1
+  [ -n "$res" ] && [ -n "$triple" ] || return 1
+  ndkres=
+  for d in "$ndk"/toolchains/llvm/prebuilt/*/lib/clang/*; do
+    [ -f "$d/lib/linux/libclang_rt.builtins-aarch64-android.a" ] && { ndkres=$d; break; }
+  done
+  if [ -z "$ndkres" ]; then
+    warn "NDK 里没有 libclang_rt.builtins-aarch64-android.a（--sysroot-only 的骨架就是这样）"
+    warn "android 档的链接会失败，编译与 profile 不受影响；要链接就用完整 NDK"
+    return 1
+  fi
+  dir=$res/lib/$triple
+  mkdir -p "$dir" || return 1
+  b=$ndkres/lib/linux/libclang_rt.builtins-aarch64-android.a
+  u=$ndkres/lib/linux/aarch64/libunwind.a
+  ln -sf "$b" "$dir/libclang_rt.builtins.a" || return 1
+  ln -sf "$b" "$dir/libclang_rt.builtins-aarch64.a" || return 1
+  if [ -f "$u" ]; then
+    ln -sf "$u" "$dir/libunwind.a" || return 1
+  else
+    warn "NDK 里没有 lib/linux/aarch64/libunwind.a，链接会卡在 -l:libunwind.a"
+  fi
+  say "  android runtime: $dir（builtins/libunwind 链自 NDK）"
+}
+
 mode_android() {
   local tree; tree=$(prepare_tree android)
   say "android: 交叉到 aarch64-linux-android$ANDROID_API"
@@ -225,6 +262,7 @@ mode_android() {
   say "  sysroot: $sysroot"
 
   local triple="aarch64-linux-android$ANDROID_API"
+  [ "$DRY" = 1 ] || link_android_runtimes "$CLANG" "$triple" "$NDK" || true
   # -fuse-ld=lld 只能出现在链接命令行。放进 CC/CXX 会污染每一次 -c 编译，
   # 而 CDDA 开着 -Werror，于是每个 TU 都挂在
   # "argument unused during compilation: '-fuse-ld=lld'" 上 —— 这是 android 档
@@ -251,7 +289,7 @@ mode_android() {
     printf '  $ (cd %s && make -j%s ... CC="%s" CXX="%s")\n' "$tree" "$JOBS" "${cc[*]}" "${ccx[*]}"
     return 0
   fi
-  ( cd "$tree" && make -j "$JOBS" -k RELEASE=1 LOCALIZE=0 CLANG=1 \
+  ( cd "$tree" && make -j "$JOBS" -k RELEASE=1 LOCALIZE=0 CLANG=1 ASTYLE=0 TESTS=0 \
       CC="${cc[*]}" CXX="${ccx[*]}" LDFLAGS="-fuse-ld=lld" ) >"$log" 2>&1 || rc=$?
   local objs
   objs=$(find "$tree/obj" -name '*.o' 2>/dev/null | wc -l)

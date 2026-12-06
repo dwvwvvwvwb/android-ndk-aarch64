@@ -1,5 +1,27 @@
 # 变更记录
 
+## 2026-12-06（android 交叉缺 builtins / libunwind；astyle 与 tests 的噪音）
+
+android 档的日志里两件事：
+
+1. 开头 `Cannot run an astyle check...`：`RELEASE=1` 时 Makefile 默认
+   `ASTYLE=1`，会加 `astyle-check` 到 `CHECKS`。它对采 profile 毫无意义，还刷一条
+   警告。`ASTYLE=0` 关掉（`ifndef` + `ifeq` 判值，传 0 不会像 `TILES=0` 那样误开分支）。
+   顺手 `TESTS=0`：tests 只为跑单元测试，链接命令更短更脆。
+2. `cannot open .../lib/aarch64-unknown-linux-android24/libclang_rt.builtins.a`
+   + `unable to find -l:libunwind.a`：交叉到 android 时 clang 强制
+   `--rtlib=compiler-rt`，而自编译的 clang 资源目录里没有 builtins/libunwind。
+   clang 19 按 `<资源目录>/lib/<归一化 triple>/` 找，名字还去掉了 `-aarch64-android`
+   后缀。`cdda.sh` 新增 `link_android_runtimes()`：从 NDK 的
+   `toolchains/llvm/prebuilt/*/lib/clang/*/lib/linux/` 把
+   `libclang_rt.builtins-aarch64-android.a`、`aarch64/libunwind.a` 链成 clang 要的
+   名字，不复制、不改 NDK。`--sysroot-only` 的骨架没有这些 runtime，会明确说
+   「链接会失败，编译与 profile 不受影响」。
+
+另外 curses 也改成显式目标 `version prefix cataclysm`（`all` 会带上 tests）。
+
+- `cdda-smoke` 41 → 45（`link_android_runtimes` 接线、归一化 triple 目录、ASTYLE/TESTS）
+
 ## 2026-12-06（tiles 链接缺 hb_*；自编译 clang 找不到 profile runtime）
 
 手机实跑 CDDA 实验版（`cdda-experimental-2026-12-03-1634`）暴露两处：
