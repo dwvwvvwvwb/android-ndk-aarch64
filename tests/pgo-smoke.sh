@@ -49,6 +49,20 @@ EOF
 printf '#!/bin/sh\nexit 0\n' > "$BIN/llvm-tblgen-19"
 printf '#!/bin/sh\nexit 0\n' > "$BIN/clang-tblgen-19"
 
+# 假 llvm-profdata：只在 build 前的「profile 源码路径」检查里被用到。
+# 本地符号（static / 匿名命名空间）的 profile 名带源码绝对路径，格式是
+# 「  /abs/path.cpp;_ZN...」。默认什么都不输出，免得影响别的用例。
+cat > "$BIN/llvm-profdata-19" <<'EOF'
+#!/usr/bin/env bash
+[ "${1:-}" = show ] || exit 0
+[ -n "${FAKE_PROF_ROOT:-}" ] || exit 0
+for f in foo bar; do
+  printf '  %s/llvm/lib/Target/AArch64/Foo.cpp;_ZN12_GLOBAL__N_1%d%sEv\n' \
+    "$FAKE_PROF_ROOT" "${#f}" "$f"
+done
+exit 0
+EOF
+
 # 假 cmake：configure 时建出 bin/{clang,llvm-profdata}，--build 时按需 install
 cat > "$BIN/cmake" <<'EOF'
 #!/usr/bin/env bash
@@ -251,6 +265,24 @@ check "PROFILE_FROM 时不引用 round-2.profdata"   "! grep -q 'round-2.profdat
     scripts/pgo.sh build --rounds 2 --dry-run > "$T/dryext2.log" 2>&1 ) \
   && bad "PROFILE_FROM 指向不存在的文件却成功了"
 check "PROFILE_FROM 不存在时报错退出"            "grep -q 'PROFILE_FROM 指向的文件不存在' \"$T/dryext2.log\""
+
+# 跨机器：profile 里的本地符号记着训练机的绝对路径。目录不同 → 这些计数被
+# llvm-profdata 静默丢掉（不报错），所以 build 前必须自己数出来并给出修法。
+( cd "$ROOT" && WORK=$T/pgo-paths PROFILE_FROM=$T/ext.profdata \
+    FAKE_PROF_ROOT=/nonexistent/trainer/llvm-project \
+    scripts/pgo.sh build --rounds 2 --dry-run > "$T/drypaths.log" 2>&1 ) || true
+check "profile 源码路径不一致时警告"              "grep -q '源码路径在本机不存在' \"$T/drypaths.log\""
+check "警告里给出软链接的修法"                    "grep -q 'sudo ln -s' \"$T/drypaths.log\""
+( cd "$ROOT" && WORK=$T/pgo-paths2 PROFILE_FROM=$T/ext.profdata PGO_CHECK_PATHS=0 \
+    FAKE_PROF_ROOT=/nonexistent/trainer/llvm-project \
+    scripts/pgo.sh build --rounds 2 --dry-run > "$T/drypaths2.log" 2>&1 ) || true
+check "PGO_CHECK_PATHS=0 关掉该检查"              "! grep -q '源码路径在本机不存在' \"$T/drypaths2.log\""
+
+# 复用以前编过的 WORK 时 final-pgo 的 stamp 会让这一步直接跳过，外部 profile
+# 白拷 —— 必须说出来，不然「build 一秒结束」会让人以为成功了。
+( cd "$ROOT" && PROFILE_FROM=$T/ext.profdata scripts/pgo.sh build --rounds 2 \
+    > "$T/skip.log" 2>&1 ) || true
+check "旧 WORK 复用外部 profile 时给出提醒"        "grep -q '外部 profile 不会生效' \"$T/skip.log\""
 
 # LTO 三档：off 要明确传 OFF（空值会被 LLVM 当成 Full）；full 没有 --thinlto-jobs
 ( cd "$ROOT" && WORK=$T/pgo-ltooff LTO=off scripts/pgo.sh build --rounds 2 --dry-run > "$T/dryoff.log" 2>&1 ) || true

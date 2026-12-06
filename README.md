@@ -344,7 +344,10 @@ JOBS=4 scripts/pgo.sh config              # 确认 CDDA_SRC / ANDROID_NDK_HOME �
 JOBS=4 scripts/pgo.sh round               # 一晚到一天，中断可续
 
 # ---- 回 PC ----
-PROFILE_FROM=/path/round-1.profdata scripts/pgo.sh build
+# 用一个干净的 WORK：复用以前 pgo-work 里的 final-pgo stamp 会让这一步直接「已完成」跳过。
+# 源码路径也要和训练机一致（profile 里本地符号记的是绝对路径），不一致时 build 会自己
+# 数出来并给出 ln -s 的做法。
+WORK=~/pgo-work-arm PROFILE_FROM=/path/round-1.profdata scripts/pgo.sh build
 ```
 
 修某一档重跑时别整套空转：`scripts/pgo.sh append --only cdda`（可选

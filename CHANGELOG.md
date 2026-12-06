@@ -1,5 +1,23 @@
 # 变更记录
 
+## 2026-12-06（跨机器用 profile：源码路径要对上，旧的 WORK 会假装编过）
+
+手机（`/root/llvm-project`）采的 profile 拿到 PC（`/home/xxx/llvm-project`）上构建，
+两个坑都不会报错，只会「PGO 好像生效了但没效果」：
+
+- **本地符号带绝对路径**。`static` / 匿名命名空间的 profile 名是
+  `源码绝对路径;mangled`，路径不同这些条目全部对不上，`llvm-profdata` 静默丢弃。
+  新增 `check_profile_paths`：build 前用 `llvm-profdata show --all-functions` 把带路径的
+  条目数一遍，算出多少个在本机不存在，并直接打印 `sudo ln -s <源码> <训练机路径>`
+  的做法（不用重新克隆，也不用 root 身份构建）。`PGO_CHECK_PATHS=0` 关掉。
+- **复用旧 WORK 会跳过 final build**。`final-pgo` 的 stamp 还在时，`build` 一句
+  「已完成，跳过」就结束，外部 profile 白拷。现在这种情况会明确说出来，并提示
+  用干净的 WORK（`WORK=~/pgo-work-arm`）。
+
+- `pgo-smoke` 66 → 70（路径不一致的警告、`ln -s` 修法、`PGO_CHECK_PATHS=0`、
+  旧 WORK 的提醒）
+- README / `docs/pgo-bolt.md`：PC 侧命令改成 `WORK=... PROFILE_FROM=... pgo.sh build`
+
 ## 2026-12-06（android 档必须跟上游走 TILES=1）
 
 日志里 `SDL3/SDL.h`、`SDL_keyboard.h` 找不到，接着 `uilist.cpp` 报

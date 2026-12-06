@@ -57,6 +57,7 @@
 #   LTO=thin                       最终构建的 LTO（thin/full/off，默认 thin，对齐官方 +lto）
 #   LTO_LINK_JOBS=<n>              ThinLTO 链接并行度；默认 min(JOBS/2, 4)，防 OOM
 #   PGO_WARN_MISMATCH=0            关掉 hash mismatch 警告（默认不关）
+#   PGO_CHECK_PATHS=0              build 前不检查 profile 里的源码路径（默认检查）
 #   PROFILE_FROM=<profdata>        build 直接用这份 profile，代替 WORK/profdata/round-N
 #                                  （用于「aarch64 机器上原生训练、拷回来只做构建」）
 #   TARGETS=AArch64;ARM            最终产物编哪些后端（shell 里要加引号）
@@ -76,7 +77,7 @@ PROG=$(basename "$0")
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 
 # 记下哪些参数是用户显式传进来的，config 子命令好标来源
-_ENV_KEYS=" $(env | sed -n 's/^\(LLVM_SRC\|TARGETS\|TARGET_TRIPLE\|SYSROOT\|GCC_TOOLCHAIN\|MUSL_ROOT\|CDDA_SRC\|CDDA_MODES\|ANDROID_NDK_HOME\|LLVM_BOOTSTRAP\|VP_COUNTERS\|OPT_FLAGS\|PGO_WARN_MISMATCH\|WORK\)=.*/\1/p' | tr '\n' ' ') "
+_ENV_KEYS=" $(env | sed -n 's/^\(LLVM_SRC\|TARGETS\|TARGET_TRIPLE\|SYSROOT\|GCC_TOOLCHAIN\|MUSL_ROOT\|CDDA_SRC\|CDDA_MODES\|ANDROID_NDK_HOME\|LLVM_BOOTSTRAP\|VP_COUNTERS\|OPT_FLAGS\|PGO_WARN_MISMATCH\|PGO_CHECK_PATHS\|WORK\)=.*/\1/p' | tr '\n' ' ') "
 src_of() { case "$_ENV_KEYS" in *" $1 "*) echo 环境变量 ;; *) echo 默认/探测 ;; esac; }
 
 # ---------------------------------------------------------------- 默认参数
@@ -704,11 +705,59 @@ check_opt_consistency() {
        $WORK/stamp/train-build-r1.done 后重跑 round。"
 }
 
+# 本地符号（static、匿名命名空间）的 profile 名是「源码绝对路径;mangled」，
+# 也就是 profile 里记着训练机上的目录。换机器时把 llvm-project 放到别处，
+# 这些条目全部对不上，而 llvm-profdata 一声不吭地把计数丢掉 —— 表现是
+# 「PGO 似乎生效了，但目标后端里的静态辅助函数一点没优化」。
+# build 前数一遍，比编完一小时才发现强。
+check_profile_paths() {  # $1=profdata
+  local pd=$1 prof t n=0 miss=0 sample='' p root
+  [ "${PGO_CHECK_PATHS-1}" = 0 ] && return 0
+  [ -f "$pd" ] || return 0
+  prof=$(command -v llvm-profdata-19 || command -v llvm-profdata || true)
+  [ -n "$prof" ] || { echo "  （没有宿主 llvm-profdata，跳过「profile 源码路径」检查）"; return 0; }
+  t=$(mktemp 2>/dev/null) || return 0
+  echo "  检查 profile 里记录的源码路径（本地符号，几秒）"
+  "$prof" show --all-functions "$pd" 2>/dev/null \
+    | sed -n 's|^  \(/[^;]*\);.*$|\1|p' | sort -u > "$t" || true
+  n=$(wc -l < "$t" | tr -d ' ')
+  while IFS= read -r p; do
+    [ -e "$p" ] && continue
+    miss=$((miss + 1)); [ -z "$sample" ] && sample=$p
+  done < "$t"
+  rm -f "$t"
+  if [ "${n:-0}" -eq 0 ]; then
+    echo "  profile 里没有带路径的本地符号（或这份 llvm-profdata 读不了），跳过"
+    return 0
+  fi
+  if [ "$miss" -eq 0 ]; then
+    echo "  $n 个本地符号的源码路径都能对上"
+    return 0
+  fi
+  root=$(printf '%s\n' "$sample" | sed 's|/llvm/.*|/llvm|')
+  root=$(dirname "$root")
+  warn "profile 里 $n 个本地符号（static / 匿名命名空间）中有 $miss 个的源码路径在本机不存在。"
+  warn "它们记的是训练机上的路径，例如: $sample"
+  warn "这些函数的计数会被静默丢弃（llvm-profdata 不报错）。要让目标后端里的静态"
+  warn "辅助函数也吃到 profile，得让源码路径一致 —— 软链接就够，不用重新克隆:"
+  warn "    sudo ln -s $LLVM_SRC $root    # /root 不可穿越时再 sudo chmod 711 /root"
+  warn "    LLVM_SRC=$root scripts/pgo.sh build --rounds N"
+  warn "认了这份损失也行：PGO_CHECK_PATHS=0 关掉本检查，其余函数照常吃 profile。"
+}
+
 final_build() {
   local pd=$1 fbuild=$WORK/build-cross fout=$WORK/llvm-install-pgo
   say "最终：clang 交叉编译 aarch64（带 profile）"
-  if stamped final-pgo; then echo "  已完成，跳过"; return; fi
+  if stamped final-pgo; then
+    echo "  已完成，跳过"
+    if [ -n "${PROFILE_FROM:-}" ]; then
+      warn "$WORK 里已经有 final-pgo 的 stamp（以前编过），这次用的外部 profile 不会生效。"
+      warn "要真的重编就换个干净的 WORK：WORK=~/pgo-work-arm PROFILE_FROM=... scripts/pgo.sh build"
+    fi
+    return
+  fi
   check_opt_consistency
+  check_profile_paths "$pd"
   [ "$DRY" = 1 ] || rm -rf "$fbuild" "$fout"
   # --gcc-toolchain 必须同时给 C 和 CXX：CMake 的 CMakeTestCCompiler 用 C 编译器
   # 做第一次链接探测，只给 CXX 的话探测必挂（crtbeginT.o / -lgcc 找不到），
