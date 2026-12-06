@@ -377,6 +377,17 @@ PC 只负责 `PROFILE_FROM=... pgo.sh build`（一遍）→ `makedk.sh`（打包
 源码是否一致。cernet 镜像我实测过 `llvmorg-19.1.7` 解析到 `cd708029e0b2`，与 GitHub
 完全一致，可以放心用。
 
+还有一项容易被忽略：**`llvm-project` 的绝对路径也要一致**。内部链接（`static`、
+匿名命名空间）函数的 profile 名里带源码路径，形如
+`/root/llvm-project/llvm/lib/Target/AArch64/MCTargetDesc/AArch64ELFStreamer.cpp;_ZN12_GLOBAL__N_...`。
+PC 上把源码放在别的目录，这些条目就对不上，计数被静默丢掉（不报错，只是少优化）。
+所以 PC 上也用 `/root/llvm-project`；不确定原文是什么就先查：
+
+```bash
+pgo-work/train-build-r1/bin/llvm-profdata show --all-functions \
+  pgo-work/profdata/round-1.profdata | grep '^  /' | cut -d';' -f1 | sort -u | head -3
+```
+
 `llvmorg-19.1.7` 就是 `release/19.x` 分支的末点（19.x 不再出 19.1.8），所以写 tag
 不多花任何代价，却省掉「分支后来又动了」的风险。
 

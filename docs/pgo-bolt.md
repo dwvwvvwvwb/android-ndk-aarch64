@@ -274,13 +274,31 @@ JOBS=4 scripts/pgo.sh round            # 产 pgo-work/profdata/round-1.profdata
 PROFILE_FROM=/path/to/round-1.profdata scripts/pgo.sh build
 ```
 
+拷 profile 之前，PC 上要满足三件「一致」的事，否则计数会被**静默**丢掉（不报错，
+只是优化等级退化成没有 profile）：
+
+| 要一致的东西 | 怎么确认 | 为什么 |
+|---|---|---|
+| LLVM 源码 commit | 两边 `git -C <llvm-project> rev-parse HEAD` | PGO 按函数 CFG 的哈希对齐，源码变了哈希就变 |
+| 源码**绝对路径** | 见下 | 内部链接（`static`/匿名命名空间）函数的 profile 名带源码路径，如 `/root/llvm-project/llvm/lib/Target/AArch64/MCTargetDesc/AArch64ELFStreamer.cpp;_ZN12_GLOBAL__N_...`。路径不同这些条目对不上 |
+| `LLVM_ENABLE_ASSERTIONS` | 两边都 `OFF`（`pgo.sh` 已在训练/自举/最终三处显式写死） | assert 会改 CFG |
+
+第二条最容易被忽略：在手机上确认一下 profile 里记的路径
+
+```bash
+pgo-work/train-build-r1/bin/llvm-profdata show --all-functions \
+  pgo-work/profdata/round-1.profdata | grep '^  /' | cut -d';' -f1 | sort -u | head -3
+```
+
+输出的前缀（通常是 `/root/llvm-project`）就是 PC 上必须用的路径 —— 把源码放在同一个
+绝对位置（`/root/llvm-project`）最省事，实在不行就 `ln -s` 过去再从那一路径构建。
+
 手机上三档的可用性不一样：`curses` 直接能跑（`libncurses-dev` 在依赖里）；
 `tiles` 要 SDL3 ≥ 3.4（还有 SDL3_image / SDL3_ttf / SDL3_mixer），bookworm 一个都不带 ——
 有 `~/SDL` 源码时 `training/sdl3.sh` 会先用插桩 clang 把 host 版编出来装上，
-顺便把这几百个 C TU 记进语料；没有源码就自动跳过，不影响其他档。`android` 只要
-sysroot 就能跑，但 NDK 里没有 `ncurses.h`，大部分 TU 编不过（PC 上实测只过 37 个），
-profile 贡献小 —— 不过那是「用这个 NDK 编东西」唯一的直接样本，722MB 下载换它值得
-（`--sysroot-only` 解出来只占 1GB，不是 4.5GB）。
+顺便把这几百个 C TU 记进语料；没有源码就自动跳过，不影响其他档。`android` 跟上游一样
+是 `TILES=1 SOUND=1`（`__ANDROID__` 分支要 SDL3 头 + JNI 声明），所以它复用同一份 SDL3
+头；目标换成 bionic + NDK sysroot 后链接必然失败，但编过的 TU 已经把计数写进 profile 了。
 
 `makedk.sh` 不在这条链上：它的输入是 build 的产物，做的是「塞进官方骨架 + strip + tar」，
 不是编译。想在手机上「先打 NDK 包再跑 android 档」是行不通的 —— 打之前得先在手机上
