@@ -77,9 +77,12 @@ cdda_version() {
     return 0
   done
 }
-# 自己编的 SDL3 装在非系统前缀时，让 pkg-config 先看到它（tiles 档要用）
+# 自己编的 SDL3 装在非系统前缀时，让 pkg-config 先看到它（tiles 与 android 都要）
 if [ -n "${SDL3_PREFIX:-}" ] && [ -d "$SDL3_PREFIX/lib/pkgconfig" ]; then
   export PKG_CONFIG_PATH="$SDL3_PREFIX/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+  say "SDL3 前缀: $SDL3_PREFIX（已加进 PKG_CONFIG_PATH）"
+elif [ -n "${SDL3_PREFIX:-}" ]; then
+  warn "SDL3_PREFIX=$SDL3_PREFIX 里没有 lib/pkgconfig，pkg-config 看不到 sdl3"
 fi
 
 _v=$(cdda_version || true)
@@ -278,6 +281,7 @@ mode_android() {
     warn "android 档要 SDL3 的头文件，pkg-config 找不到: ${miss[*]}"
     warn "上游的 android 只有 TILES=1 SOUND=1 这一种编法；缺 SDL3 头时 curses 配置在"
     warn "__ANDROID__ 分支上必然报 SDL/JNI 头缺失，所以这一档跳过"
+    warn "当前 SDL3_PREFIX=${SDL3_PREFIX:-（未设）}  PKG_CONFIG_PATH=${PKG_CONFIG_PATH:-（空）}"
     warn "先让训练跑 SDL3（pgo.sh 的 round/append 会自动做），或 export PKG_CONFIG_PATH=<SDL3前缀>/lib/pkgconfig"
     return 0
   fi

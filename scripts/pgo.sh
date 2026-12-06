@@ -831,6 +831,14 @@ config() {
   printf 'CDDA 源码     %s\n' "${CDDA_SRC:-（没找到，只跑合成语料）}"
   printf 'CDDA 档       %s\n' "$CDDA_MODES"
   printf 'SDL3 源码     %s\n' "${SDL3_SRC:-（没找到；tiles 档会因 SDL3 低于 3.4.0 跳过）}"
+  # SDL3 是本项目自己编到 pgo-work/sdl3-r1/prefix 的，系统 pkg-config 看不到它；
+  # 训练时 cdda.sh 会把它的 lib/pkgconfig 塞进 PKG_CONFIG_PATH。这里显示状态，
+  # 免得手动 pkg-config --modversion sdl3 失败就以为坏了。
+  if [ -d "$WORK/sdl3-r1/prefix/lib/pkgconfig" ]; then
+    printf 'SDL3 前缀     %s（训练时自动进 PKG_CONFIG_PATH）\n' "$WORK/sdl3-r1/prefix"
+  else
+    printf 'SDL3 前缀     （还没编；tiles/android 档会先编它）\n'
+  fi
   printf 'NDK           %s\n' "${ANDROID_NDK_HOME:-（没找到，android 档会跳过）}"
   # android 档只读 sysroot，不执行 NDK 里的宿主工具，所以手机上拿个
   # --sysroot-only 的骨架就能采到这一档 profile（不用先打 aarch64 NDK）。
