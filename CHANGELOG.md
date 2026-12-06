@@ -1,5 +1,34 @@
 # 变更记录
 
+## 2026-12-06（tiles 链接缺 hb_*；自编译 clang 找不到 profile runtime）
+
+手机实跑 CDDA 实验版（`cdda-experimental-2026-12-03-1634`）暴露两处：
+
+1. `tiles` 挂在 `tests` 的链接上：`libSDL3_ttf.a` 里有 `hb_*` 未定义符号。
+   SDL_ttf 默认 `SDLTTF_HARFBUZZ=ON`、`SDLTTF_PLUTOSVG=ON`，系统有 harfbuzz 就编进去；
+   而 CDDA 的 `tests` 只链 `cataclysm.a`，不带 SDL 那串库，于是 `cata_test` 挂掉，
+   `make` 一失败，前面几千个 TU 白等。
+   - `sdl3.sh` 固定 `-DSDLTTF_HARFBUZZ=OFF -DSDLTTF_PLUTOSVG=OFF`（只影响文字整形与
+     彩色 emoji，对采 profile 零价值）。
+   - `cdda.sh` 的 tiles 显式给目标 `cataclysm-tiles`：`all` 会把 `tests` 也带上，
+     而我们要的只是「clang 编过这些源文件」。
+2. `pgo.sh` 用 `pgo-work/train-build-r1/bin/clang` 当训练编译器时报
+   `找不到 .../lib/clang/19/lib/aarch64-unknown-linux-gnu/libclang_rt.profile.a`。
+   自编译的 clang 只带 `clang;lld`，资源目录里没有 compiler-rt；系统的
+   `libclang-rt-19-dev` 在 `/usr/lib/llvm-19/lib/clang/19/lib/linux/`。
+   - 新增 `profile_rt_path()` / `ensure_profile_rt()`：先问 `-print-file-name`，
+     回裸名就按 `-print-runtime-dir` + `-dumpmachine` 在资源目录、`/usr/lib/llvm-*`、
+     `$PROFILE_RT_DIRS` 里找 `libclang_rt.profile-<arch>.a`，找到就链进
+     `<资源目录>/lib/<triple>/libclang_rt.profile.a`。
+   - `probe_instrumentation` 先接再探；`train_build` 编完后也给自编译 clang 接上，
+     免得下次拿它当 `HOST_CC` 才炸。
+3. `pgo.sh append --only cdda`：修一档时只重跑那一档，合成语料/自举/SDL3 不再空转
+   （`--only corpus,bootstrap,sdl3,cdda` 任选）。
+
+- `pgo-smoke` 61 → 66（自编译 clang 的 runtime 查找与接入）
+- `cdda-smoke` 38 → 41（tiles 目标改成 `cataclysm-tiles`；`--only` 过滤）
+- `sdl3-smoke` 30
+
 ## 2026-12-06（android 训练不需要 NDK 包；fetch-ndk 可只取 sysroot）
 
 「先打 NDK 包再跑 android 档」这条路走不通，而且方向也反了：

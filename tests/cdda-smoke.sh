@@ -130,6 +130,12 @@ check "append 选中第 1 轮" 'echo "$out" | grep -q "第 1 轮"'
 check "dry-run 不报错" '[ "$rc" = 0 ]'
 check "append 不清空 profiles（无 rm 提示）" '! echo "$out" | grep -q "rm -rf.*profiles"'
 
+out=$(LLVM_SRC=$TMP/llvm WORK=$TMP/work2 CDDA_SRC=$SRC CDDA_MODES=curses \
+      "$PGO" append --only cdda --dry-run 2>&1); rc=$?
+check "--only 不碰合成语料" '! echo "$out" | grep -q "training/corpus.sh"'
+check "--only 仍跑 CDDA" 'echo "$out" | grep -q "training/cdda.sh"'
+check "--only 退出码 0" '[ "$rc" = 0 ]'
+
 # --- 收尾统计口径 -----------------------------------------------------------
 # profile 写在 LLVM_PROFILE_FILE 指向的目录，不在 --out 里。以前脚本数的是
 # --out 下的 profraw，永远报「0 个 profraw」，看着像训练白跑。

@@ -234,10 +234,11 @@ if want sdl3_ttf; then
                 -DCMAKE_PREFIX_PATH="$PREFIX"
                 -DCMAKE_C_FLAGS="$OPT -I$PREFIX/include"
                 -DCMAKE_EXE_LINKER_FLAGS="-L$PREFIX/lib -Wl,-rpath,$PREFIX/lib")
-      pkg-config --exists harfbuzz 2>/dev/null || {
-        warn "系统没有 harfbuzz，SDL3_ttf 关掉 harfbuzz（只影响文字整形）"
-        ttf_args+=(-DSDLTTF_HARFBUZZ=OFF)
-      }
+      # harfbuzz / plutosvg 一律关：静态编进 libSDL3_ttf.a 的 hb_* 符号，链接方
+      # （CDDA 的 Makefile）不会补 -lharfbuzz，于是链接期一堆 undefined reference。
+      # 这两个库只影响文字整形质量与彩色 emoji，对「编 TU 采 profile」零价值，
+      # 留着只会让下游多踩一个坑。
+      ttf_args+=(-DSDLTTF_HARFBUZZ=OFF -DSDLTTF_PLUTOSVG=OFF)
       build_one sdl3_ttf "$TTF_SRC" "${ttf_args[@]}"
     fi
   elif [ "$DRY" = 0 ]; then

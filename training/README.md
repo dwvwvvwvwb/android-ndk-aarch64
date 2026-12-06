@@ -92,6 +92,10 @@ PGO 采的是 clang 进程，被编的代码不加任何 flag，所以用插桩 
 - **只用 dummy 后端**。训练只编不跑，`-DSDL_UNIX_CONSOLE_BUILD=ON` 加关掉
   X11/Wayland/KMSDRM/ALSA/PipeWire，不依赖任何图形/音频头文件。
 - **纯 C 项目不传 `CMAKE_CXX_*`**，否则 CMake 会打一句「variables were not used」。
+- **SDL3_ttf 关掉 harfbuzz / plutosvg**。默认 `SDLTTF_HARFBUZZ=ON`，系统有
+  harfbuzz 就把 `hb_*` 静态编进 `.a`；而 CDDA 的 `tests` 目标只链 `cataclysm.a`，
+  补不上 `-lharfbuzz`，于是 `cata_test` 一片 undefined reference。这两个库只影响
+  文字整形和彩色 emoji，对采 profile 没有意义。
 - **android 版不装给 CDDA 用**。那一份只为了让 aarch64 后端跑一遍；
   `tiles` 的交叉链接本来就过不了（见上）。
 

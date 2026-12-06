@@ -189,11 +189,15 @@ mode_tiles() {
       return 0
     fi
   fi
-  make_native "$tree" \
+  # 显式给目标：默认目标 all 还会编 tests/，而 tests 只链 cataclysm.a、不带 SDL
+  # 那串库，一个 cata_test 链接失败就让整档前面几千个 TU 白等。version/prefix
+  # 两个 phony 是 all 的第一批依赖，负责生成 version.h / prefix.h，新 worktree
+  # 里必须带上（它们是空目标，代价为零）。
+  make_native "$tree" version prefix cataclysm-tiles \
     RELEASE=1 LOCALIZE=0 CLANG=1 TILES=1 SOUND=1 \
     CC="$CLANG" CXX="$CLANGXX" || {
       tail -30 "$OUT/tiles.log" >&2
-      warn "tiles 构建失败，跳过（curses 的 profile 已经够用）"
+      warn "tiles 主程序构建失败，跳过（curses 的 profile 已经够用）"
       return 0
     }
   [ "$DRY" = 1 ] || say "  ok: $tree/cataclysm-tiles"

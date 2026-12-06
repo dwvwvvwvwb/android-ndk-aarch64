@@ -275,5 +275,29 @@ check "prune 删掉了 train-build-r1"              "[ ! -d \"$WORK/train-build-
 check "prune 保留 round-1.profdata"              "[ -s \"$WORK/profdata/round-1.profdata\" ]"
 check "prune 保留最终安装目录"                   "[ -x \"$WORK/llvm-install-pgo/bin/clang\" ]"
 
+# 自编译的 clang 不带 compiler-rt：资源目录里没有 libclang_rt.profile.a，
+# 而系统装的那份在 /usr/lib/llvm-*/ 下。ensure_profile_rt 负责把两边接起来。
+say "自编译 clang 的 profile runtime"
+eval "$(sed -n '/^profile_rt_path() {/,/^}/p;/^ensure_profile_rt() {/,/^}/p' "$ROOT/scripts/pgo.sh")"
+RES=$T/fakeres; mkdir -p "$RES/lib/clang/19/lib"
+RT=$T/rt; mkdir -p "$RT"; : > "$RT/libclang_rt.profile-weird.a"
+cat > "$T/fakecc" <<EOF
+#!/usr/bin/env bash
+res=\${FAKE_RES:-$RES}
+case \${1:-} in
+  -print-runtime-dir) echo "\$res" ;;
+  -dumpmachine)       echo weird-unknown-linux-gnu ;;
+  -print-file-name=*)
+    f="\$res/lib/weird-unknown-linux-gnu/libclang_rt.profile.a"
+    [ -f "\$f" ] && echo "\$f" || echo libclang_rt.profile.a ;;
+esac
+EOF
+chmod +x "$T/fakecc"
+check "开始前 -print-file-name 回裸名" '! "$T/fakecc" -print-file-name=libclang_rt.profile.a | grep -q "^/"'
+check "系统里找不到时返回失败"          '! ensure_profile_rt "$T/fakecc"'
+check "PROFILE_RT_DIRS 能找到并接上"     'PROFILE_RT_DIRS="$RT" ensure_profile_rt "$T/fakecc"'
+check "接上后 -print-file-name 回绝对路径" '"$T/fakecc" -print-file-name=libclang_rt.profile.a | grep -q "^/"'
+check "链到资源目录的 triple 子目录"     '[ -e "$RES/lib/weird-unknown-linux-gnu/libclang_rt.profile.a" ]'
+
 printf '\n通过 %d 项，失败 %d 项\n' "$PASS" "$FAIL"
 [ "$FAIL" = 0 ] || exit 1

@@ -15,6 +15,7 @@
 #   scripts/pgo.sh build                     用现有 profile 编最终 aarch64 版
 #   scripts/pgo.sh all                       连起来跑（round + build）
 #   scripts/pgo.sh append                    追加新语料（复用现有插桩 clang，profile 累加）
+#   scripts/pgo.sh append --only cdda        只重跑某一档（corpus/bootstrap/sdl3/cdda）
 #   scripts/pgo.sh prune                     删掉中间构建目录（磁盘紧张时用）
 #   scripts/pgo.sh round --with-llvm-bootstrap   顺带用插桩 clang 编一遍 LLVM 自身
 #
@@ -241,6 +242,14 @@ run_log() {  # $1=日志名 其余=命令
 
 stamped()   { [ -f "$WORK/stamp/$1.done" ]; }
 
+# 只跑部分语料：ONLY=cdda / ONLY=sdl3,cdda。修一档的重跑它，不用把
+# 合成语料和 LLVM 自举再空转一遍（它们编过就是编过了，增量也要几十秒到几分钟）。
+want_stage() {
+  [ -n "${ONLY:-}" ] || return 0
+  case ",${ONLY}," in *",$1,"*) return 0 ;; esac
+  return 1
+}
+
 # 训练用的插桩 clang 跑在本机，必须编进本机后端。少了它，CMake 会把
 # LLVM_DEFAULT_TARGET_TRIPLE 置空，clang --version 报 "Target: unknown"，
 # 连 host 语料都编不了。TARGETS 只决定最终产物编哪些后端。
@@ -277,6 +286,8 @@ while [ $# -gt 0 ]; do
     --rounds)  ROUNDS=${2:?--rounds 需要数字}; shift ;;
     --rounds=*) ROUNDS=${1#*=} ;;
     --with-llvm-bootstrap) LLVM_BOOTSTRAP=1 ;;
+    --only)    ONLY=${2:?--only 需要列表，如 cdda 或 sdl3,cdda}; shift ;;
+    --only=*)  ONLY=${1#*=} ;;
     -h|--help) usage ;;
     *) die "未知参数: $1" ;;
   esac
@@ -297,9 +308,52 @@ require_src() {
 # 插桩编译要能链接 libclang_rt.profile.a。缺了不会有醒目的报错：CMake 的所有
 # try_compile 会静默失败（连 sys/resource.h 都显示 not found），配置出一个
 # 功能残缺的 LLVM，最后卡在第一个可执行文件上。所以先编一个最小程序探一下。
+# 找一个能用的 libclang_rt.profile.a。自编译的 clang 只带 clang;lld，资源目录
+# （<build>/lib/clang/19）里没有 compiler-rt；系统装的 libclang-rt-19-dev 只在
+# /usr/lib/llvm-19/lib/clang/19/lib/linux/ 下。两边名字对得上、位置对不上，
+# 于是 clang 去 <资源目录>/lib/<triple>/ 找，永远找不到。
+profile_rt_path() {  # $1=clang；输出绝对路径
+  local cc=$1 f dir triple arch c r
+  local cands=()
+  f=$("$cc" -print-file-name=libclang_rt.profile.a 2>/dev/null || true)
+  case $f in /*) [ -f "$f" ] && { printf '%s\n' "$f"; return 0; } ;; esac
+  dir=$("$cc" -print-runtime-dir 2>/dev/null || true)
+  triple=$("$cc" -dumpmachine 2>/dev/null || true)
+  arch=${triple%%-*}
+  cands=("$dir/lib/linux/libclang_rt.profile-$arch.a"
+         "$dir/lib/$triple/libclang_rt.profile.a"
+         /usr/lib/llvm-*/lib/clang/*/lib/linux/libclang_rt.profile-"$arch".a
+         /usr/lib/clang/*/lib/linux/libclang_rt.profile-"$arch".a)
+  # 非标准布局（Termux 的 $PREFIX/lib/clang/19、交叉工具链的 install 目录）
+  local rtlist=${PROFILE_RT_DIRS:-}
+  rtlist=${rtlist//:/ }
+  for r in $rtlist; do cands+=("$r/libclang_rt.profile-$arch.a"); done
+  for c in "${cands[@]}"; do
+    [ -f "$c" ] && { printf '%s\n' "$c"; return 0; }
+  done
+  return 1
+}
+
+# 把找到的那份链进 clang 自己的资源目录，让 -print-file-name 能回绝对路径。
+# 只在「本来就能找到」时算成功；找不到就交给调用方决定是 die 还是 warn。
+ensure_profile_rt() {  # $1=clang
+  local cc=$1 f dir triple
+  f=$("$cc" -print-file-name=libclang_rt.profile.a 2>/dev/null || true)
+  case $f in /*) [ -f "$f" ] && return 0 ;; esac
+  f=$(profile_rt_path "$cc") || return 1
+  dir=$("$cc" -print-runtime-dir 2>/dev/null || true)
+  triple=$("$cc" -dumpmachine 2>/dev/null || true)
+  [ -n "$dir" ] && [ -n "$triple" ] || return 1
+  mkdir -p "$dir/lib/$triple" 2>/dev/null || return 1
+  ln -sf "$f" "$dir/lib/$triple/libclang_rt.profile.a" 2>/dev/null || return 1
+  f=$("$cc" -print-file-name=libclang_rt.profile.a 2>/dev/null || true)
+  case $f in /*) [ -f "$f" ] ;; *) return 1 ;; esac
+}
+
 probe_instrumentation() {
   local d rc=0
   d=$(mktemp -d 2>/dev/null) || die "mktemp 失败"
+  ensure_profile_rt "$HOST_CC" || true
   printf 'int main(){return 0;}\n' > "$d/p.c"
   # 用 C（不是 C++）：只验 profile runtime，别把 libstdc++ 之类无关依赖扯进来
   "$HOST_CC" -x c -fprofile-generate="$d" "$d/p.c" -o "$d/p" 2>"$d/log" || rc=$?
@@ -313,7 +367,10 @@ probe_instrumentation() {
        $HOST_CC -print-file-name=libclang_rt.profile.a
        $HOST_CC -print-runtime-dir
      第一条回的是裸名字（不带路径）就说明资源目录里确实没有这个文件 ——
-     常见于 clang 和 libclang-rt 来自不同的源，两边的资源目录对不上。"
+     常见于 clang 和 libclang-rt 来自不同的源，两边的资源目录对不上。
+     自编译的 clang（LLVM_ENABLE_PROJECTS=clang;lld）必然是这样：它不带
+     compiler-rt，脚本已经试着把系统的 libclang_rt.profile-<arch>.a 链进
+     它的资源目录；如果还报，就是系统里根本没有对应架构的那份。"
   fi
   rm -rf "$d"
   echo "  插桩探针通过（profile runtime 可用）"
@@ -480,6 +537,12 @@ train_build() {  # $1=轮次
     -DLLVM_BUILD_TESTS=OFF -DCLANG_INCLUDE_TESTS=OFF \
     ${vp[@]+"${vp[@]}"}
   run_log train-build cmake --build "$b" -j "$JOBS"
+  # 自编译的 clang 资源目录里没有 compiler-rt。本轮训练不需要它（被编的程序
+  # 不加 -fprofile-generate），但一旦有人拿它当 HOST_CC 复用，链接插桩程序就会
+  # 卡在 libclang_rt.profile.a 上。顺手把系统的接过来，省得下次才炸。
+  ensure_profile_rt "$b/bin/clang" ||
+    warn "自编译 clang 的资源目录里没有 libclang_rt.profile.a（系统里也没找到对应架构的）；
+       本轮训练不受影响；别把 $b/bin/clang 当 HOST_CC 用"
   mark "train-build-r1"
 }
 
@@ -492,16 +555,18 @@ run_workloads() {
   # profraw，光 merge 就要几十分钟，磁盘也扛不住。
   local pf="$b/profiles/%m.profraw"
   mkdir -p "$WORK/logs"
-  (
-    export PATH="$b/bin:$PATH" JOBS LLVM_SRC
-    export CLANG="$b/bin/clang" CLANGXX="$b/bin/clang++"
-    # 把交叉目标也传进去：corpus.sh 会用它额外编一遍 aarch64，覆盖后端热路径
-    # （前端与 target 无关，x86_64 那遍已经覆盖了）。
-    export LLVM_PROFILE_FILE="$pf" TARGET_TRIPLE SYSROOT GCC_TOOLCHAIN
-    bash "$TRAIN"
-  ) 2>&1 | tee "$WORK/logs/corpus-r$r.log" \
-    || die "第 $r 轮的合成语料失败（日志 $WORK/logs/corpus-r$r.log）"
-  if [ "$LLVM_BOOTSTRAP" = 1 ]; then
+  if want_stage corpus; then
+    (
+      export PATH="$b/bin:$PATH" JOBS LLVM_SRC
+      export CLANG="$b/bin/clang" CLANGXX="$b/bin/clang++"
+      # 把交叉目标也传进去：corpus.sh 会用它额外编一遍 aarch64，覆盖后端热路径
+      # （前端与 target 无关，x86_64 那遍已经覆盖了）。
+      export LLVM_PROFILE_FILE="$pf" TARGET_TRIPLE SYSROOT GCC_TOOLCHAIN
+      bash "$TRAIN"
+    ) 2>&1 | tee "$WORK/logs/corpus-r$r.log" \
+      || die "第 $r 轮的合成语料失败（日志 $WORK/logs/corpus-r$r.log）"
+  fi
+  if [ "$LLVM_BOOTSTRAP" = 1 ] && want_stage bootstrap; then
     (
       export PATH="$b/bin:$PATH" JOBS LLVM_SRC
       export CLANG="$b/bin/clang" CLANGXX="$b/bin/clang++"
@@ -520,7 +585,7 @@ run_workloads() {
   if [ -n "$CDDA_SRC" ]; then
     case ",$CDDA_MODES," in *,tiles,*) want_sdl3=1 ;; esac
   fi
-  if [ "$want_sdl3" = 1 ] && [ -n "$SDL3_SRC" ] && [ -f "$SDL3_SH" ]; then
+  if [ "$want_sdl3" = 1 ] && [ -n "$SDL3_SRC" ] && [ -f "$SDL3_SH" ] && want_stage sdl3; then
     (
       export PATH="$b/bin:$PATH" JOBS LLVM_PROFILE_FILE="$pf"
       export CLANG="$b/bin/clang" CLANGXX="$b/bin/clang++"
@@ -536,7 +601,7 @@ run_workloads() {
     ) 2>&1 | tee "$WORK/logs/sdl3-r$r.log" \
       || warn "第 $r 轮的 SDL3 没编过（日志 $WORK/logs/sdl3-r$r.log），CDDA tiles 会跳过，其余照常"
   fi
-  if [ -n "$CDDA_SRC" ]; then
+  if [ -n "$CDDA_SRC" ] && want_stage cdda; then
     (
       export PATH="$b/bin:$PATH" JOBS
       export CLANG="$b/bin/clang" CLANGXX="$b/bin/clang++"
@@ -560,18 +625,22 @@ train_run() {  # $1=轮次（第 2 轮起复用同一份插桩 clang，只多跑
     case ",$CDDA_MODES," in *,tiles,*) what="$what（含 SDL3）" ;; esac
   fi
   [ "$LLVM_BOOTSTRAP" = 1 ] && what="$what + LLVM自举"
+  [ -n "${ONLY:-}" ] && what="$what（只跑 $ONLY）"
   say "第 $r 轮：跑训练（$what）"
   if stamped "train-run-r$1"; then echo "  已完成，跳过"; return; fi
   if [ "$DRY" = 1 ]; then
-    echo "  \$ LLVM_PROFILE_FILE=$b/profiles/%m.profraw PATH=$b/bin:\$PATH bash $TRAIN"
-    [ "$LLVM_BOOTSTRAP" = 1 ] && \
+    want_stage corpus && echo "  \$ LLVM_PROFILE_FILE=$b/profiles/%m.profraw PATH=$b/bin:\$PATH bash $TRAIN"
+    if [ "$LLVM_BOOTSTRAP" = 1 ] && want_stage bootstrap; then
       echo "  \$ ... bash $BOOTSTRAP_SH（构建目录 $WORK/bootstrap-r$r，后端 $(train_targets)）"
-    if [ -n "$SDL3_SRC" ]; then
+    fi
+    if [ -n "$SDL3_SRC" ] && want_stage sdl3; then
       case ",$CDDA_MODES," in
         *,tiles,*) echo "  \$ ... bash $SDL3_SH --src $SDL3_SRC --libs $SDL3_LIBS --out $WORK/sdl3-r$r" ;;
       esac
     fi
-    [ -n "$CDDA_SRC" ] && echo "  \$ ... bash $CDDA_SH --src $CDDA_SRC --modes $CDDA_MODES --out $WORK/cdda-r$r"
+    if [ -n "$CDDA_SRC" ] && want_stage cdda; then
+      echo "  \$ ... bash $CDDA_SH --src $CDDA_SRC --modes $CDDA_MODES --out $WORK/cdda-r$r"
+    fi
     echo "  （训练产物写到 $b/profiles/）"
     mark "train-run-r$1"; return
   fi
@@ -592,8 +661,10 @@ append_train() {
   [ -x "$b/bin/clang" ] || die "$b/bin/clang 不在了，只能重跑 scripts/pgo.sh round"
   say "用第 $r 轮的插桩 clang 追加训练（profile 增量合并，不清空）"
   if [ "$DRY" = 1 ]; then
-    echo "  \$ LLVM_PROFILE_FILE=$b/profiles/%m.profraw PATH=$b/bin:\$PATH bash $TRAIN"
-    [ -n "$CDDA_SRC" ] && echo "  \$ ... bash $CDDA_SH --src $CDDA_SRC --modes $CDDA_MODES --out $WORK/cdda-r$r"
+    want_stage corpus && echo "  \$ LLVM_PROFILE_FILE=$b/profiles/%m.profraw PATH=$b/bin:\$PATH bash $TRAIN"
+    if [ -n "$CDDA_SRC" ] && want_stage cdda; then
+      echo "  \$ ... bash $CDDA_SH --src $CDDA_SRC --modes $CDDA_MODES --out $WORK/cdda-r$r"
+    fi
     return 0
   fi
   mkdir -p "$b/profiles"

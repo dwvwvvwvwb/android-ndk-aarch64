@@ -347,6 +347,9 @@ JOBS=4 scripts/pgo.sh round               # 一晚到一天，中断可续
 PROFILE_FROM=/path/round-1.profdata scripts/pgo.sh build
 ```
 
+修某一档重跑时别整套空转：`scripts/pgo.sh append --only cdda`（可选
+`corpus`/`bootstrap`/`sdl3`/`cdda`，逗号分隔）。
+
 手机上三档的真实情况：
 
 | 档 | 手机 chroot 里 | 说明 |
