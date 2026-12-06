@@ -8,9 +8,20 @@
 makedk.sh <官方NDK目录> <LLVM安装目录> <输出NDK目录>
 ```
 
-环境变量：`PACKAGE=0` 只出目录不打 tar；`PREBUILT=linux-x86_64` 宿主目录名；
-`ARCHIVE_TOP=<名字>` tar 顶层目录；`STRIP_EXTRA=0` 保留 `opt`/`llc`/`llvm-tblgen`
-等 NDK 用不到的工具。
+环境变量：
+
+| 变量 | 作用 |
+|---|---|
+| `PACKAGE=0` | 只出目录不打 tar |
+| `PREBUILT=linux-x86_64` | 宿主目录名（故意不改名，原因见下文） |
+| `ARCHIVE_TOP=<名字>` | tar 顶层目录 |
+| `STRIP_EXTRA=0` | 保留 `opt`/`llc`/`llvm-tblgen` 等 NDK 用不到的工具 |
+| `LLVM_COMMIT=<短hash>` | 写进 `BUILD-INFO.txt`；profile 必须和它是同一份源码 |
+| `PROFILE=<文件名或URL>` | 写进 `BUILD-INFO.txt`，告诉下载者这是 PGO 包、profile 在哪 |
+| `PGO_TRAIN_HOST=<描述>` | 可选，训练宿主（如 `aarch64/Termux`） |
+
+PGO 构建请显式传后三项；不传时 `BUILD-INFO.txt` 会写「未记录 / 未声明」，
+别让下载者把 PGO 包当成普通构建。
 
 ## 已验证的成品形态（r28b）
 

@@ -9,6 +9,9 @@
 #   PREBUILT=...     宿主 prebuilt 目录名，默认 linux-x86_64（故意不改名，见 docs/packaging.md）
 #   ARCHIVE_TOP=...  tar 顶层目录名，默认与输出目录同名
 #   STRIP_EXTRA=0    保留 NDK 用不到的 LLVM 内部工具（opt / llc / llvm-tblgen ...）
+#   LLVM_COMMIT=...  BUILD-INFO 里记 LLVM 源码 commit（profile 必须和它是同一份）
+#   PROFILE=...      BUILD-INFO 里记 PGO profile 的来源（文件名或发布 URL）
+#   PGO_TRAIN_HOST=... 训练宿主描述，可选（如 aarch64/Termux）
 #
 # 退出码: 0 成功；非 0 表示输入或自检有问题，此时不要发布产物。
 set -euo pipefail
@@ -18,7 +21,7 @@ die() { echo "[$PROG] 错误: $*" >&2; exit 1; }
 say() { printf '\n== %s\n' "$*"; }
 
 [ $# -ge 3 ] || {
-  sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'
   exit 1
 }
 
@@ -321,11 +324,21 @@ if [ -z "$CLANGV" ]; then
     fi
   fi
 fi
+# BUILD-INFO 里的 PGO 指纹：makedk.sh 只拿到安装目录，看不到 pgo.sh 的 WORK，
+# 所以这几项只能显式传。没传就写「未记录」，别让 PGO 包看起来像普通构建。
+PGO_PROFILE=${PROFILE:-${PROFILE_FROM:-}}
+if [ -n "$PGO_PROFILE" ]; then PGO_STATUS='是（IR PGO）'; else PGO_STATUS='未声明'; fi
+PGO_TRAIN_LINE=
+if [ -n "${PGO_TRAIN_HOST:-}" ]; then PGO_TRAIN_LINE="PGO 训练宿主: $PGO_TRAIN_HOST"; fi
 cat > BUILD-INFO.txt <<EOF
 Android NDK $(sed -n 's/^Pkg.Revision *= *//p' source.properties)
 宿主架构: aarch64（静态链接 musl 宿主工具）
 prebuilt 目录: $PREL（另加 linux-aarch64 -> $PREL 符号链接）
 LLVM 安装来源: $INST
+LLVM commit: ${LLVM_COMMIT:-未记录（用 LLVM_COMMIT=<短hash> 传入）}
+PGO: $PGO_STATUS
+PGO profile: ${PGO_PROFILE:-未记录（用 PROFILE=<profdata 名或 URL> 传入）}
+$PGO_TRAIN_LINE
 构建时间: $(date -u '+%Y-%m-%dT%H:%M:%SZ')
 clang: $CLANGV
 目标侧内容: 取自 Google 官方包，未修改

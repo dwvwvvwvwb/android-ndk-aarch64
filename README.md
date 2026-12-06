@@ -49,6 +49,10 @@ scripts/fetch-ndk.sh                                   # 下载并校验官方 r
 scripts/build-llvm-cross.sh /path/to/llvm-project      # 路线 A；路线 B 用 build-llvm-native.sh
 scripts/makedk.sh ./ndk-r28b ./llvm-install out/android-ndk-r28b
 scripts/verify.sh out/android-ndk-r28b --quick   # 任意架构可跑；不加 --quick 需 aarch64
+
+# PGO 构建打包时把指纹带进 BUILD-INFO.txt（不传就写「未记录」）：
+#   LLVM_COMMIT=<短hash> PROFILE=<profdata 名或 URL> PGO_TRAIN_HOST=aarch64/Termux \
+#     scripts/makedk.sh ./ndk-r28b ./llvm-install-pgo out/android-ndk-r28b-aarch64
 ```
 
 `fetch-ndk.sh` 会把 zip 里的 `android-ndk-r28b/` 这一层去掉，**`./ndk-r28b`

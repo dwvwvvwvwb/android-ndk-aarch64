@@ -112,7 +112,9 @@ text(os.path.join(llvm, "lib/clang/19/include/stddef.h"), "/* fake */\n")
 PY
 
 say "跑 makedk.sh（PACKAGE=0，不打 tar）"
-( cd "$ROOT" && PACKAGE=0 scripts/makedk.sh "$NDK" "$LLVM" "$OUT" > "$WORK/log.txt" 2>&1 ) \
+( cd "$ROOT" && PACKAGE=0 LLVM_COMMIT=c77a450 \
+    PROFILE=llvm-profdata-r28b-c77a450.profdata PGO_TRAIN_HOST=aarch64/Termux \
+    scripts/makedk.sh "$NDK" "$LLVM" "$OUT" > "$WORK/log.txt" 2>&1 ) \
   && ok "makedk.sh 退出码 0" || { bad "makedk.sh 失败"; tail -40 "$WORK/log.txt"; exit 1; }
 
 PREB=$OUT/toolchains/llvm/prebuilt/linux-x86_64
@@ -161,13 +163,17 @@ check "清单里点名了 make"                "grep -q 'make' \"$OUT/MISSING-TO
 check "清单里点名了 glslc"               "grep -q 'glslc' \"$OUT/MISSING-TOOLS.txt\""
 check "BUILD-INFO.txt 生成"              "[ -f \"$OUT/BUILD-INFO.txt\" ]"
 check "BUILD-INFO 里含 Pkg.Revision"     "grep -q '28.1.13356709' \"$OUT/BUILD-INFO.txt\""
+check "BUILD-INFO 记录 LLVM commit"      "grep -q 'LLVM commit: c77a450' \"$OUT/BUILD-INFO.txt\""
+check "BUILD-INFO 标记这是 PGO 构建"     "grep -q '^PGO: 是（IR PGO）' \"$OUT/BUILD-INFO.txt\""
+check "BUILD-INFO 记录 profile 来源"     "grep -q 'PGO profile: llvm-profdata-r28b-c77a450.profdata' \"$OUT/BUILD-INFO.txt\""
+check "BUILD-INFO 记录训练宿主"          "grep -q 'PGO 训练宿主: aarch64/Termux' \"$OUT/BUILD-INFO.txt\""
 
 say "输出目录保护"
 check "拒绝把输出目录设为 /"             "! ( cd \"$ROOT\" && PACKAGE=0 scripts/makedk.sh \"$NDK\" \"$LLVM\" / >/dev/null 2>&1 )"
 check "拒绝输出目录等于输入 NDK"          "! ( cd \"$ROOT\" && PACKAGE=0 scripts/makedk.sh \"$NDK\" \"$LLVM\" \"$NDK\" >/dev/null 2>&1 )"
 check "拒绝输出目录落在输入 NDK 里面"     "! ( cd \"$ROOT\" && PACKAGE=0 scripts/makedk.sh \"$NDK\" \"$LLVM\" \"$NDK/out\" >/dev/null 2>&1 )"
 # 回归：曾经写成 case /\|\"\$HOME\"\|\"\$HOME\"/*)，把正常用法（输出到 ~/.../out/）也拒了
-check "允许输出到 \$HOME 子目录"          "( cd \"$ROOT\" && PACKAGE=0 scripts/makedk.sh \"$NDK\" \"$LLVM\" \"$HOME/.makedk-smoke-out\" >/dev/null 2>&1 ); rc=\$?; rm -rf \"\$HOME/.makedk-smoke-out\"; [ \$rc = 0 ]"
+check "允许输出到 \$HOME 子目录"          "( cd \"$ROOT\" && PACKAGE=0 scripts/makedk.sh \"$NDK\" \"$LLVM\" \"$HOME/.makedk-smoke-out\" >/dev/null 2>&1 ); rc=\$?; [ \$rc = 0 ] && grep -q '^PGO: 未声明' \"\$HOME/.makedk-smoke-out/BUILD-INFO.txt\"; rm -rf \"\$HOME/.makedk-smoke-out\""
 check "拒绝把输出目录设为 \$HOME"          "! ( cd \"$ROOT\" && PACKAGE=0 scripts/makedk.sh \"$NDK\" \"$LLVM\" \"\$HOME\" >/dev/null 2>&1 )"
 
 say "可重入：同一个输出目录再跑一次"

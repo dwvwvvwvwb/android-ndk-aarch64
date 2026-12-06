@@ -1,5 +1,16 @@
 # 变更记录
 
+## 2026-12-07（打包时把 PGO 指纹写进 BUILD-INFO）
+
+`makedk.sh` 只拿到 LLVM 安装目录，看不到 `pgo.sh` 的 WORK，所以 PGO 信息只能显式
+传。新增 `LLVM_COMMIT` / `PROFILE` / `PGO_TRAIN_HOST`，`BUILD-INFO.txt` 里写清是不是
+PGO 包、profile 在哪、配套哪个 LLVM commit；没传就写「未记录 / 未声明」，别让下载者
+把 PGO 包当成普通构建。顺手修了无参数时帮助信息越过注释、打印到 `die()` 函数体的
+老问题（`sed 2,17` → 截到 `set -euo`）。
+
+- `makedk-smoke` 41 → 45（三个新字段、不传时的「未声明」）
+- README / `docs/packaging.md`：打包命令示例带上 PGO 变量
+
 ## 2026-12-07（profile 里多个源码根：逐个映射，别再整体放弃）
 
 54 号只处理「一个缺失根」。`llvm-project` 与 `compiler-rt` / `libcxx` 分开克隆时，
