@@ -349,6 +349,9 @@ JOBS=4 scripts/pgo.sh round               # 一晚到一天，中断可续
 # LLVM_SRC 前缀（llvm-profdata --remapping-file 出一份 relocated 副本），不用 sudo。
 WORK=~/pgo-work-arm LLVM_SRC=~/llvm-project PROFILE_FROM=/path/round-1.profdata \
   scripts/pgo.sh build
+# 多个源码根（llvm-project 与 compiler-rt 分开克隆）时逐个指定：
+#   PROFILE_ROOT_MAP="/opt/rt=~/compiler-rt" LLVM_SRC=~/llvm-project ...
+# 发给别人时发原始 profile，relocated 那份写死的是本机路径。
 ```
 
 修某一档重跑时别整套空转：`scripts/pgo.sh append --only cdda`（可选

@@ -59,6 +59,8 @@
 #   PGO_WARN_MISMATCH=0            关掉 hash mismatch 警告（默认不关）
 #   PGO_CHECK_PATHS=0              build 前不检查/改写 profile 里的源码路径
 #   PGO_RELOCATE=0                 不自动改写 profile 里的源码前缀（默认改写）
+#   PROFILE_ROOT_MAP="旧=新 旧2=新2"  profile 里有多个源码根时逐个指定落点
+#                                  （默认都落 LLVM_SRC；空格分隔，路径别带空格）
 #   PROFILE_FROM=<profdata>        build 直接用这份 profile，代替 WORK/profdata/round-N
 #                                  （用于「aarch64 机器上原生训练、拷回来只做构建」）
 #   TARGETS=AArch64;ARM            最终产物编哪些后端（shell 里要加引号）
@@ -714,12 +716,18 @@ check_opt_consistency() {
 # 修法不是把源码搬过去（要 root、还可能得 chmod /root），而是把 profile 里的
 # 前缀改写成本机路径：llvm-profdata merge --remapping-file，写一份新文件，
 # 原来那份不动。改完自己再验一遍，没改成功就退回原文件并说明。
+#
+# 缺失的根可能不止一个（llvm-project 与 compiler-rt/libcxx 分开克隆时就会这样），
+# 每个根各自映射，默认都落到 LLVM_SRC，也可以用 PROFILE_ROOT_MAP 逐个指定。
 prof_tool() { command -v llvm-profdata-19 || command -v llvm-profdata || true; }
 
 # 从 --all-functions 的输出里认出「源码根」。本地符号的名字形如
 #   /root/llvm-project/llvm/lib/Target/AArch64/X.cpp;<mangled>
 # 分隔符在不同版本/不同输出模式下有 ; 和 : 两种，所以不按分隔符切，而是找
 # 最后一个 /llvm/ /clang/ 这类锚点，前面的就是源码根 —— 两种格式都吃。
+# 输出两列：根 + 锚点。判断「本机有没有」要看 <根>/<锚点>：compiler-rt 独立
+# 克隆时根是它的**父目录**，而父目录（/root、/home/u）几乎总是存在，只看根
+# 会把「根本没有 compiler-rt」误判成「路径都对得上」，然后静默丢计数。
 profile_roots() {  # $1=profdata $2=profdata 工具
   "$2" show --all-functions "$1" 2>/dev/null | awk '
     /^  \// {
@@ -731,15 +739,16 @@ profile_roots() {  # $1=profdata $2=profdata 工具
       if (idx > 1) {
         r = ""
         for (i = 2; i < idx; i++) r = r "/" p[i]
-        cnt[r]++
+        cnt[r "\t" p[idx]]++
       }
     }
-    END { for (r in cnt) printf "%d %s\n", cnt[r], r }' | sort -rn
+    END { for (k in cnt) printf "%d %s\n", cnt[k], k }' | sort -rn
 }
 
 # 输出「最终该用哪一份 profdata」。正常情况下就是入参本身。
 prepare_profile() {  # $1=profdata
-  local pd=$1 prof roots out map m left cnt root oldroot='' nbad=0
+  local pd=$1 prof roots out map m left cnt root r new kv specf spec_h all c
+  local -a badroots=()
   if [ ! -f "$pd" ] || [ "${PGO_CHECK_PATHS-1}" = 0 ]; then printf '%s\n' "$pd"; return; fi
   prof=$(prof_tool)
   if [ -z "$prof" ]; then
@@ -752,57 +761,116 @@ prepare_profile() {  # $1=profdata
     echo "  profile 里没有带路径的本地符号（或这份 llvm-profdata 读不了），跳过" >&2
     printf '%s\n' "$pd"; return
   fi
-  while read -r cnt root; do
+  while read -r cnt root anchor; do
     [ -n "${root:-}" ] || continue
-    if [ -d "$root" ]; then
-      echo "  $cnt 个本地符号：$root（存在）" >&2
+    if [ -d "$root/${anchor:-}" ]; then
+      echo "  $cnt 个本地符号：$root/${anchor:-}（存在）" >&2
     else
-      echo "  $cnt 个本地符号：$root（本机没有）" >&2
-      nbad=$((nbad + 1)); [ -z "$oldroot" ] && oldroot=$root
+      echo "  $cnt 个本地符号：$root/${anchor:-}（本机没有）" >&2
+      case " ${badroots[*]:-} " in
+        *" $root "*) ;;
+        *) badroots+=("$root") ;;
+      esac
     fi
   done <<EOF
 $roots
 EOF
-  [ -n "$oldroot" ] || { echo "  源码路径都对得上" >&2; printf '%s\n' "$pd"; return; }
+  [ "${#badroots[@]}" -gt 0 ] || { echo "  源码路径都对得上" >&2; printf '%s\n' "$pd"; return; }
 
   out=$WORK/profdata/$(basename "${pd%.profdata}").relocated.profdata
-  if [ "$nbad" -gt 1 ] || [ "${PGO_RELOCATE-1}" = 0 ] || [ ! -d "${LLVM_SRC:-}/llvm" ]; then
-    warn "profile 记的源码根 $oldroot 在本机不存在，那些函数的计数会被静默丢弃。"
+  if [ "${PGO_RELOCATE-1}" = 0 ] \
+     || { [ ! -d "${LLVM_SRC:-}/llvm" ] && [ -z "${PROFILE_ROOT_MAP:-}" ]; }; then
+    warn "profile 记的源码根 ${badroots[*]} 在本机不存在，那些函数的计数会被静默丢弃。"
     warn "两种修法：把源码放到同一路径（软链接，需要 root）；或者让脚本改写 profile："
     warn "    LLVM_SRC=<同一份 llvm-project> scripts/pgo.sh build"
-    warn "（上面第二条默认就会做，现在没做是因为有多个缺失根，或 PGO_RELOCATE=0，"
+    warn "（上面第二条默认就会做，现在没做是因为 PGO_RELOCATE=0，"
     warn "  或 LLVM_SRC 没设/不是一个 llvm-project）"
+    warn "多个根各在各处时用 PROFILE_ROOT_MAP=\"旧1=新1 旧2=新2\" 指定落点。"
     printf '%s\n' "$pd"; return
   fi
-  if [ -f "$out" ] && [ "$out" -nt "$pd" ]; then
+
+  # 每个缺失根落到哪：PROFILE_ROOT_MAP 里显式写了就用它，否则一律 LLVM_SRC。
+  # 多个根是正常情况 —— llvm-project 与 compiler-rt/libcxx 分开克隆时，各自的
+  # 绝对路径都会进本地符号名。早先一见 nbad>1 就整体放弃，等于白丢。
+  mkdir -p "$WORK/profdata"
+  specf=$WORK/profdata/.roots.spec
+  : > "$specf"
+  for r in "${badroots[@]}"; do
+    new=${LLVM_SRC:-}
+    for kv in ${PROFILE_ROOT_MAP:-}; do
+      case $kv in "$r="*) new=${kv#*=} ;; esac
+    done
+    printf '%s\t%s\n' "$r" "$new" >> "$specf"
+  done
+  if [ "${#badroots[@]}" -gt 1 ] && [ -z "${PROFILE_ROOT_MAP:-}" ]; then
+    warn "${#badroots[@]} 个源码根都落到 $LLVM_SRC；若不是同一棵树（比如 compiler-rt"
+    warn "单独克隆），用 PROFILE_ROOT_MAP=\"旧=新 旧2=新2\" 分别指定，否则会多套/少套一层。"
+  fi
+  while IFS="$(printf '\t')" read -r r new; do
+    [ -n "$new" ] || warn "源码根 $r 没有落点（LLVM_SRC 为空），这些计数会丢"
+    [ -z "$new" ] || [ -d "$new" ] || warn "映射目标 $new 在本机不存在（来自 $r）"
+  done < "$specf"
+  if [ -z "${LLVM_SRC:-}" ] && [ -z "${PROFILE_ROOT_MAP:-}" ]; then
+    printf '%s\n' "$pd"; return
+  fi
+
+  # 换过 LLVM_SRC 之后不能复用旧的 relocated —— 文件名相同、内容却不是这套映射
+  spec_h=$(cksum < "$specf" | cut -d' ' -f1)
+  if [ -f "$out" ] && [ -f "$out.spec" ] \
+     && [ "$(cat "$out.spec")" = "$spec_h" ] && [ "$out" -nt "$pd" ]; then
     echo "  已改写过的 profile: $out" >&2; printf '%s\n' "$out"; return
   fi
 
-  mkdir -p "$WORK/profdata"
-  map=$WORK/profdata/.remap.txt
+  # 名字表先落盘：一次 show 供后面按根匹配，避免每个根都 show 一遍
+  all=$WORK/profdata/.names.txt
   "$prof" show --all-functions "$pd" 2>/dev/null \
-    | sed -n 's/^  \(.*\):$/\1/p' | grep -F "$oldroot/" \
-    | awk -v o="$oldroot" -v n="$LLVM_SRC" '{ print $0, n substr($0, length(o) + 1) }' > "$map" || true
+    | sed -n 's/^  \(.*\):$/\1/p' > "$all"
+  map=$WORK/profdata/.remap.txt
+  # 最长前缀优先：/root/a 与 /root/a/b 同时缺失时，不能把后者的行算到前者头上
+  awk -v specf="$specf" '
+    BEGIN { while ((getline line < specf) > 0) {
+              p = index(line, "\t"); if (p < 2) continue
+              o = substr(line, 1, p - 1); if (o == "") continue
+              O[++n] = o; N[o] = substr(line, p + 1) } }
+    { best = ""; bl = -1
+      for (i = 1; i <= n; i++) { o = O[i]
+        if (length(o) > bl && substr($0, 1, length(o) + 1) == o "/") { best = o; bl = length(o) } }
+      if (best != "") print $0, N[best] substr($0, length(best) + 1) }
+  ' "$all" > "$map"
   m=$(wc -l < "$map" | tr -d ' ')
   if [ "${m:-0}" -eq 0 ]; then
-    warn "没能从 profile 里取出 $oldroot 前缀的本地符号，跳过改写"
+    warn "没能从 profile 里取出 ${badroots[*]} 前缀的本地符号，跳过改写"
     printf '%s\n' "$pd"; return
   fi
   mkdir -p "$WORK/logs"
-  rm -f "$out"
+  rm -f "$out" "$out.spec"
   if ! "$prof" merge --remapping-file="$map" -o "$out" "$pd" >/dev/null 2>"$WORK/logs/profile-relocate.log"; then
     warn "改写 profile 失败（见 $WORK/logs/profile-relocate.log），退回原文件"
     printf '%s\n' "$pd"; return
   fi
-  # 自验：改完还残留旧根，说明分隔符/名字格式和我猜的不一样，别拿它编一小时
-  left=$("$prof" show --all-functions "$out" 2>/dev/null | grep -cF "  $oldroot/" || true)
-  if [ "${left:-0}" -gt 0 ]; then
-    warn "profile 改写后仍有 $left 条带 $oldroot —— 格式和预期不同，退回原文件"
-    warn "那就只能让源码路径一致：sudo ln -s $LLVM_SRC $oldroot（再 sudo chmod 711 /root）"
-    rm -f "$out"
+  # 自验：改完还残留任一旧根，说明分隔符/名字格式和我猜的不一样，别拿它编一小时
+  "$prof" show --all-functions "$out" 2>/dev/null \
+    | sed -n 's/^  \(.*\):$/\1/p' > "$WORK/profdata/.names.out.txt"
+  left=0
+  # 用「旧名集合 ∩ 新名字集」判断，而不是看新名是否以旧根开头：短根是长根的
+  # 父目录时（/root 与 /root/llvm-project），新路径本来就落在旧根下面。
+  sort -u "$WORK/profdata/.names.out.txt" > "$WORK/profdata/.names.out.sorted"
+  for r in "${badroots[@]}"; do
+    c=$(comm -12 <(awk -v p="$r/" 'index($0, p) == 1' "$all" | sort -u) \
+                 "$WORK/profdata/.names.out.sorted" | wc -l)
+    left=$((left + c))
+  done
+  if [ "$left" -gt 0 ]; then
+    warn "profile 改写后仍有 $left 条旧名没变 —— 格式和预期不同，退回原文件"
+    warn "那就只能让源码路径一致：sudo ln -s $LLVM_SRC <旧根>（再 sudo chmod 711 /root）"
+    rm -f "$out" "$out.spec"
     printf '%s\n' "$pd"; return
   fi
-  echo "  已把 $m 条本地符号的前缀 $oldroot 改写为 $LLVM_SRC -> $out" >&2
+  printf '%s\n' "$spec_h" > "$out.spec"
+  echo "  已把 $m 条本地符号的前缀改写 -> $out" >&2
+  while IFS="$(printf '\t')" read -r r new; do
+    echo "    $r -> $new" >&2
+  done < "$specf"
   printf '%s\n' "$out"
 }
 

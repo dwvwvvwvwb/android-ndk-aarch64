@@ -305,6 +305,30 @@ LLVM_SRC=~/llvm-project PROFILE_FROM=/path/round-1.profdata scripts/pgo.sh build
 
 改名的只是「内部链接函数」这一类条目，外部链接的函数名里本来就没有路径，不受影响。
 
+缺失的根可能不止一个：`llvm-project` 和 `compiler-rt`（或 `libcxx`）分开克隆时，
+两边的绝对路径都会出现在本地符号名里。每个根各自映射，默认都落到 `LLVM_SRC`；
+它们不是同一棵树时用 `PROFILE_ROOT_MAP` 逐个指定，没写到的仍落 `LLVM_SRC`：
+
+```bash
+LLVM_SRC=~/llvm-project \
+PROFILE_ROOT_MAP="/opt/rt=~/compiler-rt" \
+PROFILE_FROM=/path/round-1.profdata scripts/pgo.sh build
+```
+
+根之间有嵌套（短根正好是长根的父目录）时按最长前缀匹配，不会多套一层。改写过
+一次之后，同样的映射再跑会直接复用；换了 `LLVM_SRC` 则重新生成 —— 副本旁边存了
+映射表的指纹，不会拿过期的那份去编。
+
+「本机有没有」看的是 `<根>/<锚点>`，不是根目录本身：`compiler-rt` 独立克隆时根
+是它的父目录，父目录几乎总在，只看根会把「根本没有 compiler-rt」当成「路径都对
+得上」。relocated 里旧名有没有清干净，也比的是名字集合，不是前缀 —— 新路径可能
+正好落在某个旧根下面。
+
+**把 profile 发给别人时发原始那份，别发 `relocated`。** relocated 里写死的是你这台
+机器的路径，对别人既不可预测也不可用，还抹掉了「训练环境在 `/root/llvm-project`」
+这个事实；原始那份配合 `LLVM_SRC` / `PROFILE_ROOT_MAP` 就能改写成对方自己的路径，
+想零配置也可以把源码放到同一路径。
+
 手机上三档的可用性不一样：`curses` 直接能跑（`libncurses-dev` 在依赖里）；
 `tiles` 要 SDL3 ≥ 3.4（还有 SDL3_image / SDL3_ttf / SDL3_mixer），bookworm 一个都不带 ——
 有 `~/SDL` 源码时 `training/sdl3.sh` 会先用插桩 clang 把 host 版编出来装上，

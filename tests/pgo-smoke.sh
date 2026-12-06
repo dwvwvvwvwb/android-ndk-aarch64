@@ -61,11 +61,17 @@ cmd=${1:-}; shift || true
 case $cmd in
   show)
     f=${!#}
-    root=${FAKE_PROF_ROOT:-}
-    if grep -q RELOCATED "$f" 2>/dev/null; then root=${FAKE_PROF_NEW:-}; fi
-    [ -n "$root" ] || exit 0
-    printf '  %s/llvm/lib/Target/AArch64/Foo.cpp;_ZN12_GLOBAL__N_13fooEv:\n' "$root"
-    printf '  %s/llvm/lib/Target/AArch64/Foo.cpp;_ZN12_GLOBAL__N_13barEv:\n' "$root"
+    root=${FAKE_PROF_ROOT:-}; root2=${FAKE_PROF_ROOT2:-}
+    if grep -q RELOCATED "$f" 2>/dev/null; then
+      root=${FAKE_PROF_NEW:-}; root2=${FAKE_PROF_NEW2:-}
+    fi
+    if [ -n "$root" ]; then
+      printf '  %s/llvm/lib/Target/AArch64/Foo.cpp;_ZN12_GLOBAL__N_13fooEv:\n' "$root"
+      printf '  %s/llvm/lib/Target/AArch64/Foo.cpp;_ZN12_GLOBAL__N_13barEv:\n' "$root"
+    fi
+    if [ -n "$root2" ]; then
+      printf '  %s/builtins/cpu_model.c;_ZL9cpu_modelv:\n' "$root2"
+    fi
     printf '  main:\n'
     ;;
   merge)
@@ -301,6 +307,56 @@ check "源码根不存在时自动改写 profile"            "grep -q '条本地
 check "改写后改用 relocated 那份构建"             "grep -q \"LLVM_PROFDATA_FILE=$T/pgo-reloc/profdata/ext.relocated.profdata\" \"$T/reloc.log\""
 check "映射表是「旧名 新名」两列"                 "[ \"\$(awk '{print NF}' \"$T/pgo-reloc/profdata/.remap.txt\" | sort -u)\" = 2 ]"
 check "映射表里的新名指向 LLVM_SRC"               "grep -q \"$T/src/llvm/lib/\" \"$T/pgo-reloc/profdata/.remap.txt\""
+
+# 多个缺失根：llvm-project 与 compiler-rt 分开克隆时，两个绝对路径都在 profile 里。
+# 旧版一见 nbad>1 就整体放弃 —— 这是最容易「看起来跑过了、其实全丢」的地方。
+( cd "$ROOT" && WORK=$T/pgo-multi PROFILE_FROM=$T/ext.profdata \
+    FAKE_PROF_ROOT=/nonexistent/trainer/llvm-project \
+    FAKE_PROF_ROOT2=/opt/trainer-rt/compiler-rt \
+    FAKE_PROF_NEW=$T/src FAKE_PROF_NEW2=$T/src \
+    scripts/pgo.sh build --rounds 2 --dry-run > "$T/multi.log" 2>&1 ) || true
+check "多个缺失根都改写（不再整体放弃）"          "grep -q '条本地符号的前缀改写' \"$T/multi.log\""
+check "两个根各自打印落点"                        "[ \"\$(grep -c '^    /' \"$T/multi.log\")\" = 2 ]"
+check "多根都落一个 LLVM_SRC 时给提醒"            "grep -q '个源码根都落到' \"$T/multi.log\""
+check "多根映射表仍是两列"                        "[ \"\$(awk '{print NF}' \"$T/pgo-multi/profdata/.remap.txt\" | sort -u)\" = 2 ]"
+check "第二个根也进了映射表"                      "grep -q '/opt/trainer-rt/compiler-rt/builtins/cpu_model.c' \"$T/pgo-multi/profdata/.remap.txt\""
+check "第二个根落到 LLVM_SRC"                     "grep -q \"$T/src/compiler-rt/builtins/cpu_model.c\" \"$T/pgo-multi/profdata/.remap.txt\""
+check "多根改写后构建用 relocated"                "grep -q \"LLVM_PROFDATA_FILE=$T/pgo-multi/profdata/ext.relocated.profdata\" \"$T/multi.log\""
+
+# 嵌套前缀：短根正好是长根的父目录时，按最长前缀匹配，别让 llvm/ 的行走短根多套一层
+( cd "$ROOT" && WORK=$T/pgo-nest PROFILE_FROM=$T/ext.profdata \
+    FAKE_PROF_ROOT=/nonexistent/trainer/llvm-project \
+    FAKE_PROF_ROOT2=/nonexistent/trainer \
+    FAKE_PROF_NEW=$T/src FAKE_PROF_NEW2=$T/nest \
+    scripts/pgo.sh build --rounds 2 --dry-run > "$T/nest.log" 2>&1 ) || true
+check "嵌套根按最长前缀匹配"                      "grep -q \"$T/src/llvm/lib/Target/AArch64/Foo.cpp\" \"$T/pgo-nest/profdata/.remap.txt\""
+check "嵌套根没有多套一层 llvm-project"           "! grep -q \"$T/src/llvm-project/llvm/\" \"$T/pgo-nest/profdata/.remap.txt\""
+
+# 每个根落点不同：PROFILE_ROOT_MAP 逐个指定，没写的仍落 LLVM_SRC
+mkdir -p "$T/rt"
+( cd "$ROOT" && WORK=$T/pgo-rmap PROFILE_FROM=$T/ext.profdata \
+    FAKE_PROF_ROOT=/nonexistent/trainer/llvm-project \
+    FAKE_PROF_ROOT2=/opt/trainer-rt/compiler-rt \
+    FAKE_PROF_NEW=$T/src FAKE_PROF_NEW2=$T/rt \
+    PROFILE_ROOT_MAP="/opt/trainer-rt=$T/rt" \
+    scripts/pgo.sh build --rounds 2 --dry-run > "$T/rmap.log" 2>&1 ) || true
+check "PROFILE_ROOT_MAP 单独指定某个根"           "grep -q \"$T/rt/compiler-rt/builtins/cpu_model.c\" \"$T/pgo-rmap/profdata/.remap.txt\""
+check "没指定的根仍落 LLVM_SRC"                   "grep -q \"$T/src/llvm/lib/\" \"$T/pgo-rmap/profdata/.remap.txt\""
+check "PROFILE_ROOT_MAP 生效时不提醒同落点"       "! grep -q '个源码根都落到' \"$T/rmap.log\""
+
+# 换 LLVM_SRC 后不能拿旧的 relocated 顶上：文件名一样，映射却过期了
+mkdir -p "$T/src2/llvm/cmake/modules"
+echo 'project(LLVM C CXX)' > "$T/src2/llvm/CMakeLists.txt"
+cp "$T/src/llvm/cmake/modules/HandleLLVMOptions.cmake" "$T/src2/llvm/cmake/modules/"
+( cd "$ROOT" && WORK=$T/pgo-reloc PROFILE_FROM=$T/ext.profdata \
+    FAKE_PROF_ROOT=/nonexistent/trainer/llvm-project FAKE_PROF_NEW=$T/src2 \
+    LLVM_SRC=$T/src2 scripts/pgo.sh build --rounds 2 --dry-run > "$T/src2.log" 2>&1 ) || true
+check "换了 LLVM_SRC 不复用旧 relocated"           "grep -q '条本地符号的前缀改写' \"$T/src2.log\""
+check "映射表已指向新 LLVM_SRC"                   "grep -q \"$T/src2/llvm/lib/\" \"$T/pgo-reloc/profdata/.remap.txt\""
+( cd "$ROOT" && WORK=$T/pgo-reloc PROFILE_FROM=$T/ext.profdata \
+    FAKE_PROF_ROOT=/nonexistent/trainer/llvm-project FAKE_PROF_NEW=$T/src2 \
+    LLVM_SRC=$T/src2 scripts/pgo.sh build --rounds 2 --dry-run > "$T/src2b.log" 2>&1 ) || true
+check "同一套映射第二次直接复用"                   "grep -q '已改写过的 profile' \"$T/src2b.log\""
 ( cd "$ROOT" && WORK=$T/pgo-reloc2 PROFILE_FROM=$T/ext.profdata PGO_RELOCATE=0 \
     FAKE_PROF_ROOT=/nonexistent/trainer/llvm-project FAKE_PROF_NEW=$T/src \
     scripts/pgo.sh build --rounds 2 --dry-run > "$T/reloc2.log" 2>&1 ) || true
