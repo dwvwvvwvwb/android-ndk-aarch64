@@ -1,5 +1,17 @@
 # 变更记录
 
+## 2026-12-07（发布流程收拢成文档，PGO 信息并入发布说明）
+
+发布这件事原来散在 README、`docs/packaging.md` 和对话里，真到打 tag 时还得回头找。
+收成两份：
+
+- `docs/release.md`：检查（含真机 `verify.sh` 不加 `--quick`）→ 重打主包（带
+  `ARCHIVE_TOP` 和三个 PGO 变量）→ 打 profile 包（发**原始** profdata）→ 填说明 →
+  tag → `gh release` → 换机器回验，附常见坑表；
+- `RELEASE-NOTES.md`：发布说明成品，PGO 训练方式、跨宿主损耗、profile 复用方法
+  直接写进去，不再单独出 `PGO-INFO.txt`；
+- README：打包产物段和仓库结构指向这两份，`BUILD-INFO.txt` 的描述补上 commit/PGO。
+
 ## 2026-12-07（打包时把 PGO 指纹写进 BUILD-INFO）
 
 `makedk.sh` 只拿到 LLVM 安装目录，看不到 `pgo.sh` 的 WORK，所以 PGO 信息只能显式

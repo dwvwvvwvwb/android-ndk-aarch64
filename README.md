@@ -35,7 +35,10 @@ clang 19.0.0 · lld · 静态 aarch64-musl 宿主工具
 每个包在打包时会自动生成两个文件，别删：
 
 - `MISSING-TOOLS.txt` — 与官方包逐项对照，列出**到底少了哪些宿主工具**；
-- `BUILD-INFO.txt` — clang 版本串、构建时间、LLVM 来源。
+- `BUILD-INFO.txt` — clang 版本串、LLVM commit、PGO 状态与 profile 来源、构建时间。
+
+对外发布走 [docs/release.md](docs/release.md)，发布说明模板是
+[RELEASE-NOTES.md](RELEASE-NOTES.md)。
 
 ## 自己构建
 
@@ -497,6 +500,7 @@ docs/
   packaging.md          打包步骤与踩过的坑
   cross-build.md        PC 交叉构建的参数与约束
   pgo-bolt.md           PGO / BOLT 计划与跨架构约束
+  release.md            发布流程：检查、重打、profile 包、tag、gh release
 ```
 
 ## 已知限制
