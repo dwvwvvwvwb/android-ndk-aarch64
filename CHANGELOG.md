@@ -1,5 +1,14 @@
 # 变更记录
 
+## 2026-12-07（发布说明的 CDDA 语料补上 curses 档）
+
+上一条补了自举，CDDA 还是写成「tiles + android 两档」。实际跑的是三档，`curses`
+那档 TU 最多（原生 aarch64、ncursesw），前端计数主要来自它；只写 tiles/android
+等于把最厚的一份语料省了。
+
+- `RELEASE-NOTES.md`：表格 + 语料表都改成 `curses` / `tiles` / `android`
+- `docs/release.md`：档位说明，并点出各档贡献的是哪部分
+
 ## 2026-12-07（发布说明补全训练语料：漏了 LLVM 自举）
 
 RELEASE-NOTES 原先把语料写成「CDDA tiles/android + SDL3」，漏掉合成 C++ 语料和

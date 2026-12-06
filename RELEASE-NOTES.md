@@ -11,7 +11,7 @@ root 真机，不需要 x86_64 PC，也不需要 qemu。
 | 宿主 | aarch64 Linux，静态链接 musl |
 | clang | 19.1.7（upstream `llvmorg-19.1.7`，非官方 Android fork） |
 | LLVM commit | `<填入 git -C ~/llvm-project rev-parse HEAD>` |
-| 构建方式 | IR PGO（语料：合成 C++ + LLVM 自举 + SDL3 + CDDA tiles/android） |
+| 构建方式 | IR PGO（语料：合成 C++ + LLVM 自举 + SDL3 + CDDA curses/tiles/android） |
 | 包大小 | 约 337 MB（tar.xz） |
 
 ## 安装
@@ -38,7 +38,7 @@ profile 拿到 x86_64 PC 上做最终构建。
 | 合成 C++ 语料 | 模板实例化、重载决议、诊断格式化；宿主编译 + 一遍 aarch64 交叉 |
 | **LLVM 自举** | 用插桩 clang 再编一遍 LLVM/Clang 自身（几千个又大又深的 TU），前端、中端、后端、MC、TableGen 全链路；后端集与最终产物一致 |
 | SDL3 | 宿主 + aarch64 目标各一遍，三百多个 C TU |
-| CDDA | `tiles` + `android` 两档，一千多个真实 TU |
+| CDDA | `curses` / `tiles` / `android` 三档，一千多个真实 TU：原生 aarch64 编译、SDL tiles 前端、交叉到 android 目标 |
 
 少了自举这一路，`AArch64ISelLowering`、寄存器分配、指令调度这些**只在自己编自己时
 才会跑到**的代码几乎没有计数——而它们正是最终产出机器码质量的关键。所以自举虽慢
