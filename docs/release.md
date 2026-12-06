@@ -69,6 +69,10 @@ cp ~/pgo-work-arm/profdata/round-1.profdata out/pgo/llvm-profdata-r28b-$C.profda
 
 不要打包整个 `pgo-work-arm`（十几 GB，含构建树和中间产物）。
 
+这份 profile 里是四路语料累加的结果：合成 C++、LLVM 自举、SDL3、CDDA
+（`tiles` + `android`）。写发布说明时四路都要列，**尤其是自举**——它才是后端/MC
+那部分计数的唯一来源，只提 CDDA 会让人误以为 profile 只覆盖前端。
+
 ## 3. 填 RELEASE-NOTES
 
 仓库根的 [RELEASE-NOTES.md](../RELEASE-NOTES.md) 是模板兼成品，替换两处占位：

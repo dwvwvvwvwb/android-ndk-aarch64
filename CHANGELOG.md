@@ -1,5 +1,14 @@
 # 变更记录
 
+## 2026-12-07（发布说明补全训练语料：漏了 LLVM 自举）
+
+RELEASE-NOTES 原先把语料写成「CDDA tiles/android + SDL3」，漏掉合成 C++ 语料和
+LLVM 自举。后者不是补充项：后端指令选择、寄存器分配、MC 这些代码只有「自己编自己」
+时才会跑到，删掉它 profile 就只剩前端覆盖。改成四路清单并说明为什么自举不能省。
+
+- `RELEASE-NOTES.md`：表格一行 + 「关于 PGO」展开成语料表
+- `docs/release.md`：打 profile 包时提醒四路都要写进说明
+
 ## 2026-12-07（发布流程收拢成文档，PGO 信息并入发布说明）
 
 发布这件事原来散在 README、`docs/packaging.md` 和对话里，真到打 tag 时还得回头找。

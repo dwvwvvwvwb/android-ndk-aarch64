@@ -11,7 +11,7 @@ root 真机，不需要 x86_64 PC，也不需要 qemu。
 | 宿主 | aarch64 Linux，静态链接 musl |
 | clang | 19.1.7（upstream `llvmorg-19.1.7`，非官方 Android fork） |
 | LLVM commit | `<填入 git -C ~/llvm-project rev-parse HEAD>` |
-| 构建方式 | IR PGO（训练语料：CDDA tiles/android + SDL3） |
+| 构建方式 | IR PGO（语料：合成 C++ + LLVM 自举 + SDL3 + CDDA tiles/android） |
 | 包大小 | 约 337 MB（tar.xz） |
 
 ## 安装
@@ -30,8 +30,19 @@ $ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/clang --version
 
 ## 关于 PGO
 
-这份 clang 是用 IR PGO 构建的：在 aarch64/Termux 上用插桩 clang 编译 Cataclysm-DDA
-（tiles + android 两档）和 SDL3，采到的 profile 在 x86_64 PC 上做最终构建。
+这份 clang 是用 IR PGO 构建的：在 aarch64/Termux 上用插桩 clang 跑四路语料，采到的
+profile 拿到 x86_64 PC 上做最终构建。
+
+| 语料 | 覆盖到的东西 |
+|---|---|
+| 合成 C++ 语料 | 模板实例化、重载决议、诊断格式化；宿主编译 + 一遍 aarch64 交叉 |
+| **LLVM 自举** | 用插桩 clang 再编一遍 LLVM/Clang 自身（几千个又大又深的 TU），前端、中端、后端、MC、TableGen 全链路；后端集与最终产物一致 |
+| SDL3 | 宿主 + aarch64 目标各一遍，三百多个 C TU |
+| CDDA | `tiles` + `android` 两档，一千多个真实 TU |
+
+少了自举这一路，`AArch64ISelLowering`、寄存器分配、指令调度这些**只在自己编自己时
+才会跑到**的代码几乎没有计数——而它们正是最终产出机器码质量的关键。所以自举虽慢
+（+60–90 min），不算可选项。
 
 - profile：`llvm-profdata-r28b-<commit>.tar.xz`（同页附件，54 MB → 约 15 MB）
 - 复现最终构建：
