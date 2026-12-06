@@ -263,6 +263,26 @@ mode_android() {
 
   local triple="aarch64-linux-android$ANDROID_API"
   [ "$DRY" = 1 ] || link_android_runtimes "$CLANG" "$triple" "$NDK" || true
+
+  # 上游的 android 构建只有一种配置：TILES=1 SOUND=1（android/app/build.gradle
+  # 走 CMake 编的就是 tiles 版）。curses + __ANDROID__ 是上游**不存在**的组合：
+  #   - system_locale.cpp 在 __ANDROID__ 下 include "sdl_wrappers.h" → 要 SDL3 头
+  #   - uilist.cpp 在 __ANDROID__ 下 include <jni.h> 并调 GetAndroidJNIEnv()，
+  #     这条声明来自 sdltiles.h → sdl_wrappers.h，只有 TILES=1 才进得来
+  # 所以这里跟着上游走 TILES=1 SOUND=1。SDL3 的头文件与架构无关，直接用宿主
+  # 那份前缀（pkg-config 给的 -isystem）；链接必然失败（bionic 对 glibc），
+  # 但我们要的只是 clang 编 TU 时的轨迹。
+  local need=(sdl3 sdl3-image sdl3-ttf sdl3-mixer) miss=() m
+  for m in "${need[@]}"; do pkg-config --exists "$m" 2>/dev/null || miss+=("$m"); done
+  if [ "${#miss[@]}" -gt 0 ]; then
+    warn "android 档要 SDL3 的头文件，pkg-config 找不到: ${miss[*]}"
+    warn "上游的 android 只有 TILES=1 SOUND=1 这一种编法；缺 SDL3 头时 curses 配置在"
+    warn "__ANDROID__ 分支上必然报 SDL/JNI 头缺失，所以这一档跳过"
+    warn "先让训练跑 SDL3（pgo.sh 的 round/append 会自动做），或 export PKG_CONFIG_PATH=<SDL3前缀>/lib/pkgconfig"
+    return 0
+  fi
+  say "  跟上游一致：TILES=1 SOUND=1（SDL3 头取自 $(pkg-config --variable=includedir sdl3)）"
+
   # -fuse-ld=lld 只能出现在链接命令行。放进 CC/CXX 会污染每一次 -c 编译，
   # 而 CDDA 开着 -Werror，于是每个 TU 都挂在
   # "argument unused during compilation: '-fuse-ld=lld'" 上 —— 这是 android 档
@@ -282,35 +302,40 @@ mode_android() {
     fi
   fi
 
-  # 链接基本不可能过（缺 SDL3-android / 本地化资源），所以允许失败：
+  # 链接基本不可能过（SDL3 的 android 库、本地化资源都没有），所以允许失败：
   # 只要有一批 TU 编过，clang 的 profile 就已经采到了。
   local log=$OUT/android.log rc=0
-  # 显式给目标 cataclysm，不要默认的 all：all 会额外编
+  # 显式给目标 cataclysm-tiles，不要默认的 all：all 会额外编
   #   - style-json（LINTJSON 默认 1）→ 用交叉 clang 编出 json_formatter.cgi，
   #     然后当宿主程序执行 → "cannot locate symbol _ZTTNSt6__ndk1..."
   #   - zzip（另一个宿主工具，同样编成 android 二进制跑不了）
   #   - $(L10N)、tests
   # 这三类都是「在本机跑的小工具」，跨到 android 必然跑不起来，和采 profile
-  # 毫无关系的几百条报错就是这么来的。cataclysm 只依赖 $(OBJS)，干净。
-  local args=(cataclysm RELEASE=1 LOCALIZE=0 CLANG=1 ASTYLE=0 TESTS=0 LINTJSON=0
-              "CC=${cc[*]}" "CXX=${ccx[*]}" LDFLAGS=-fuse-ld=lld)
+  # 毫无关系的几百条报错就是这么来的。
+  #
+  # WARNINGS= CXX_WARNINGS= ：上游的 android 代码（JNI 那几处
+  # `( JNIEnv * )GetAndroidJNIEnv()`）本来就没打算过 -Wold-style-cast，
+  # 他们的 android 构建走 CMake、不带这套 -Werror。我们只是采 profile，
+  # 不该因为风格警告中断编译 —— 清空这两组即可（不传 -Werror 也没有噪音）。
+  local mkflags=(cataclysm-tiles RELEASE=1 LOCALIZE=0 CLANG=1 ASTYLE=0 TESTS=0
+                 LINTJSON=0 TILES=1 SOUND=1 WARNINGS= CXX_WARNINGS=)
   if [ "$DRY" = 1 ]; then
     printf '  $ (cd %s && make -j%s -k %s CC="%s" CXX="%s" LDFLAGS=-fuse-ld=lld)\n' \
-      "$tree" "$JOBS" "${args[*]:0:7}" "${cc[*]}" "${ccx[*]}"
+      "$tree" "$JOBS" "${mkflags[*]}" "${cc[*]}" "${ccx[*]}"
     return 0
   fi
-  ( cd "$tree" && make -j "$JOBS" -k "${args[@]}" ) >"$log" 2>&1 || rc=$?
+  ( cd "$tree" && make -j "$JOBS" -k "${mkflags[@]}" \
+      "CC=${cc[*]}" "CXX=${ccx[*]}" LDFLAGS=-fuse-ld=lld ) >"$log" 2>&1 || rc=$?
   local objs
   objs=$(find "$tree/obj" -name '*.o' 2>/dev/null | wc -l)
   if [ "$objs" -gt 0 ]; then
     say "  partial ok: 编过 $objs 个 TU（exit=$rc，日志 $log）"
-    # 最常见的失败是 ncurses.h：Android 的 sysroot 里没有 ncurses（官方 android
-    # 构建走 tiles + 预编译 SDL3），curses 那部分 UI 文件必然编不过。说清楚，
-    # 免得以为是自己环境坏了。
-    local nc
-    nc=$(grep -c 'ncurses\.h.*not found' "$log" 2>/dev/null || true)
-    if [ "${nc:-0}" -gt 0 ]; then
-      say "  其中 $nc 个 TU 缺 ncurses.h —— NDK 的 sysroot 不带 ncurses，这部分注定跳过"
+    # 剩下的失败基本只有两类：SDL3 的 android 版库里才有实现（链接期），
+    # 以及 NDK sysroot 与宿主前缀混用带来的个别头文件差异。都不是环境坏了。
+    local nf
+    nf=$(grep -c 'fatal error:.*not found' "$log" 2>/dev/null || true)
+    if [ "${nf:-0}" -gt 0 ]; then
+      say "  其中 $nf 个 TU 挂在缺失的头文件上（grep 'fatal error' $log 看具体）"
     fi
   else
     warn "  android 档一个 TU 都没编过（exit=$rc），看 $log 前 20 行："

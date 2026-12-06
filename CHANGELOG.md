@@ -1,5 +1,25 @@
 # 变更记录
 
+## 2026-12-06（android 档必须跟上游走 TILES=1）
+
+日志里 `SDL3/SDL.h`、`SDL_keyboard.h` 找不到，接着 `uilist.cpp` 报
+`use of undeclared identifier 'GetAndroidJNIEnv'`。根因不是头文件路径，是**配置选错了**：
+
+- `system_locale.cpp` 在 `__ANDROID__` 下无条件 `#include "sdl_wrappers.h"`（要 SDL3 头）
+- `uilist.cpp` 的 `#if defined(__ANDROID__)` 块调 `GetAndroidJNIEnv()`，声明在
+  `sdl_wrappers.h`，而该头只有 `TILES=1` 才经 `sdltiles.h` 进来
+
+上游的 android 构建（`android/app/build.gradle`，走 CMake）编的就是 tiles 版。
+curses + `__ANDROID__` 是上游不存在的组合。
+
+改动：`mode_android` 改成 `TILES=1 SOUND=1` + 目标 `cataclysm-tiles`，SDL3 头用宿主
+前缀（`pkg-config` 的 `-isystem`，与架构无关），缺 `sdl3/-image/-ttf/-mixer` 的 `.pc`
+就跳过并说明。另加 `WARNINGS= CXX_WARNINGS=`：上游 android 不带这套 `-Werror`，
+JNI 那几处 `( JNIEnv * )` 过不了 `-Wold-style-cast`。
+
+`pgo.sh` 的 SDL3 阶段条件从「含 tiles」放宽到「含 tiles 或 android」，android 单独跑
+也会先编 SDL3 拿头文件。
+
 ## 2026-12-06（android 档不该编宿主工具）
 
 android 档的日志里几百条 `json_formatter.cgi` 的 `cannot locate symbol

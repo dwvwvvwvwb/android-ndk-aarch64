@@ -69,17 +69,33 @@ out=$(ANDROID_NDK_HOME='' ANDROID_NDK_ROOT='' "$CDDA" --src "$SRC" --out "$TMP/o
 check "没 NDK 时 android 档只警告不失败" 'echo "$out" | grep -q "跳过 android"'
 
 mkdir -p "$TMP/ndk/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
-out=$(ANDROID_NDK_HOME=$TMP/ndk "$CDDA" --src "$SRC" --out "$TMP/ndkout" --modes android --dry-run 2>&1)
+# 上游的 android 构建只有 TILES=1 SOUND=1；没有 SDL3 头时这一档会跳过。
+# 造一套假 .pc，让 pkg-config 看得到（Cflags 只是 -I，dry-run 不会用到文件）。
+mkdir -p "$TMP/pc" "$TMP/sdl3pre/include"
+for m in sdl3 sdl3-image sdl3-ttf sdl3-mixer; do
+  printf 'prefix=%s\nincludedir=${prefix}/include\n\nName: %s\nDescription: fake\nVersion: 3.4.0\nCflags: -I${includedir}\nLibs: -l%s\n' \
+    "$TMP/sdl3pre" "$m" "$m" > "$TMP/pc/$m.pc"
+done
+out=$(PKG_CONFIG_PATH='' ANDROID_NDK_HOME=$TMP/ndk "$CDDA" --src "$SRC" --out "$TMP/ndkout" --modes android --dry-run 2>&1)
+check "缺 SDL3 头时 android 档跳过并说明原因" \
+  'echo "$out" | grep -q "pkg-config 找不到: sdl3" && echo "$out" | grep -q "TILES=1 SOUND=1 这一种"'
+
+out=$(PKG_CONFIG_PATH=$TMP/pc ANDROID_NDK_HOME=$TMP/ndk "$CDDA" --src "$SRC" --out "$TMP/ndkout" --modes android --dry-run 2>&1)
 check "给了有效 NDK 就编 android 档" 'echo "$out" | grep -q -- "--target=aarch64-linux-android"'
 check "有 NDK 时不再提示跳过" '! echo "$out" | grep -q "跳过 android"'
+# 上游 android 只有 tiles 配置：curses + __ANDROID__ 会去 include SDL3/JNI 头。
+check "android 档跟上游一致用 TILES=1 SOUND=1" 'echo "$out" | grep -q "TILES=1 SOUND=1"'
+# 上游 android 走 CMake，不带这套 -Werror；JNI 那几处老式转换本来就过不了。
+check "android 档清空 WARNINGS/CXX_WARNINGS（不拿 -Werror 卡住）" \
+  'echo "$out" | grep -q "WARNINGS= CXX_WARNINGS="'
 # -fuse-ld=lld 放进 CC/CXX 会污染每个 -c 编译，CDDA 开着 -Werror，整档必挂。
 check "android 档的 CC/CXX 不带 -fuse-ld" \
   '! echo "$out" | grep -qE "(CC|CXX)=\"[^\"]*fuse-ld"'
 check "CC/CXX 带 -Wno-unused-command-line-argument" 'echo "$out" | grep -q -- "-Wno-unused-command-line-argument"'
 # 默认目标 all 会连 style-json / zzip 一起编：它们是「在本机跑」的小工具，
 # 用交叉 clang 编出来是 android 二进制，执行时必然报 cannot locate symbol。
-check "android 档只要 cataclysm，不编 all 的宿主工具" \
-  'echo "$out" | grep -q -- "-k cataclysm " && ! echo "$out" | grep -q -- "-k all"'
+check "android 档只要 cataclysm-tiles，不编 all 的宿主工具" \
+  'echo "$out" | grep -q -- "-k cataclysm-tiles " && ! echo "$out" | grep -q -- "-k all"'
 check "android 档关掉 json 风格检查（LINTJSON=0）" 'echo "$out" | grep -q "LINTJSON=0"'
 
 # --- android runtime 接线 ---------------------------------------------------

@@ -49,12 +49,18 @@ CDDA_SRC=~/Cataclysm-DDA CDDA_MODES=curses,tiles scripts/pgo.sh round
 |---|---|---|
 | `curses` | `make RELEASE=1 LOCALIZE=0` | 一千多个 TU，性价比最高，**建议至少跑这档** |
 | `tiles` | `make TILES=1 SOUND=1 RELEASE=1` | 需要 SDL3 ≥ 3.4.0；缺了自动跳过，不影响结果 |
-| `android` | `--target=aarch64-linux-android24` + NDK sysroot | 链接基本过不了，只要编过一批 TU 就已经采到 profile |
+| `android` | `--target=aarch64-linux-android24` + `TILES=1 SOUND=1` + NDK sysroot | 上游 android 只有 tiles 这一种编法；链接过不了，编过一批 TU 就够 |
 
 `android` 档只读 NDK 的 `sysroot`（头文件 + 目标 `.so/.a`，纯数据），NDK 里的
 `clang`/`llvm-tblgen` 一个都不会被执行 —— 所以 `scripts/fetch-ndk.sh --sysroot-only`
 解出来的 1GB 目录就够，不需要先在手机上打出 aarch64 NDK 包（`makedk.sh` 的输入
 恰恰是 build 的产物，它只能排在最后）。
+
+它同时要 **SDL3 的头文件**：上游 `android/app/build.gradle` 编的是 tiles 版，源码里
+`system_locale.cpp`、`uilist.cpp` 在 `__ANDROID__` 下会 include `sdl_wrappers.h`（要
+SDL3 头）并调 `GetAndroidJNIEnv()`（声明藏在 `sdltiles.h → sdl_wrappers.h`，只有
+`TILES=1` 才进得来）。所以 android 档必须 `TILES=1 SOUND=1`；头文件与架构无关，直接
+用宿主那份 SDL3 前缀，缺了（pkg-config 找不到 `sdl3` 等）就跳过这一档。
 
 唯一的例外是**链接**：交叉到 android 时 clang 强制 `--rtlib=compiler-rt`，要
 `libclang_rt.builtins` 和 `libunwind`，自编译的 clang 资源目录里没有。`cdda.sh`
@@ -70,7 +76,10 @@ CDDA_SRC=~/Cataclysm-DDA CDDA_MODES=curses,tiles scripts/pgo.sh round
 - **aim 是 `$(OBJS)`，不是 `all`**。`all` 附带 `style-json`（`json_formatter.cgi`）和
   `zzip`，这两个是「在本机跑」的小工具；用交叉 clang 编出来是 android 二进制，
   在 Termux 上执行会报 `cannot locate symbol _ZTTNSt6__ndk1...`，几百条干扰。
-  android 档因此显式 `make cataclysm LINTJSON=0 ASTYLE=0 TESTS=0`。
+  android 档因此显式 `make cataclysm-tiles ... LINTJSON=0 ASTYLE=0 TESTS=0`。
+- **android 档清空 `WARNINGS`/`CXX_WARNINGS`**。上游 android 走 CMake，不带这套
+  `-Werror`；JNI 那几处 `( JNIEnv * )GetAndroidJNIEnv()` 本来就过不了
+  `-Wold-style-cast`。采 profile 不该被风格警告中断，直接把这两组置空。
 - **不跑产物**。`cataclysm` 跑起来记录的是 cataclysm 的 profile，对 clang 的
   profile 没有任何贡献，纯属浪费时间。
 

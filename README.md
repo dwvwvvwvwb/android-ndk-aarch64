@@ -356,7 +356,7 @@ PROFILE_FROM=/path/round-1.profdata scripts/pgo.sh build
 | --- | --- | --- |
 | `curses` | **能跑** | `libncurses-dev` 已在依赖里；一千多个 TU，aarch64 原生 |
 | `tiles` | 有 SDL3 源码就跑 | 要 ≥3.4.0 + SDL3_image + SDL3_ttf + SDL3_mixer，bookworm 都没有。仓库里放一份 `~/SDL`（同级带另外三个）就会先用插桩 clang 编出来，顺带进语料；没有就自动跳过 |
-| `android` | **能跑** | 只要 NDK 的 sysroot；缺 `ncurses.h` 会导致大部分 TU 编不过（PC 上实测 37 个），profile 贡献小但那是「用 NDK 编东西」唯一直接样本 |
+| `android` | **能跑** | 上游 android 只有 `TILES=1 SOUND=1` 一种编法（`__ANDROID__` 分支要 SDL3 头 + JNI 声明），所以它和 `tiles` 共用同一份 SDL3 头，缺 SDL3 就跳过；链接必然失败，编过的 TU 已经采到 profile |
 
 `tiles` 的这笔账要说清楚：**不是「为了多几十个 TU 去编 SDL3」**，而是 tiles 本来
 就要链接 SDL3、bookworm 又不给，只能自己编。既然一定要编，用插桩 clang 编和普通

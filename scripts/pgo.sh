@@ -580,10 +580,11 @@ run_workloads() {
     ) 2>&1 | tee "$WORK/logs/bootstrap-r$r.log" \
       || die "第 $r 轮的 LLVM 自举训练失败（日志 $WORK/logs/bootstrap-r$r.log）"
   fi
-  # SDL3 只有 CDDA 的 tiles 档要用，但它本身那两百多个 C TU 也算语料。
+  # SDL3 有两处用途：tiles 档要链接它，android 档要它的头文件（上游 android
+  # 的 CDDA 只有 TILES=1 这一种编法）。它本身那两百多个 C TU 也算语料。
   local want_sdl3=0
   if [ -n "$CDDA_SRC" ]; then
-    case ",$CDDA_MODES," in *,tiles,*) want_sdl3=1 ;; esac
+    case ",$CDDA_MODES," in *,tiles,*|*,android,*) want_sdl3=1 ;; esac
   fi
   if [ "$want_sdl3" = 1 ] && [ -n "$SDL3_SRC" ] && [ -f "$SDL3_SH" ] && want_stage sdl3; then
     (
@@ -635,7 +636,7 @@ train_run() {  # $1=轮次（第 2 轮起复用同一份插桩 clang，只多跑
     fi
     if [ -n "$SDL3_SRC" ] && want_stage sdl3; then
       case ",$CDDA_MODES," in
-        *,tiles,*) echo "  \$ ... bash $SDL3_SH --src $SDL3_SRC --libs $SDL3_LIBS --out $WORK/sdl3-r$r" ;;
+        *,tiles,*|*,android,*) echo "  \$ ... bash $SDL3_SH --src $SDL3_SRC --libs $SDL3_LIBS --out $WORK/sdl3-r$r" ;;
       esac
     fi
     if [ -n "$CDDA_SRC" ] && want_stage cdda; then
