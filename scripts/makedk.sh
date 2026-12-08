@@ -110,21 +110,27 @@ list_dir() { ( cd "$1" 2>/dev/null && ls -A ) | sort; }
 # 的 clang 三四百 MB，tar.xz 跟着大近一倍，运行时却一点用不上。这里对骨架里
 # 的宿主 ELF 统一瘦身。
 #
-# 优先用包内自带的 llvm-strip（aarch64、静态），其次系统 strip；两者都失败就
-# 明确报出来，不要静默出一个胖包。
+# 打包通常在 x86_64 上做，而包里的 llvm-strip 是 aarch64 二进制：有执行位、但
+# 执行时 exec format error。所以「有执行位」不等于「能用」，必须真跑一次。
+# 顺序：显式 STRIP > 宿主 llvm-strip（跨架构，最稳）> 系统 strip > 包内 llvm-strip
+# （只有在 aarch64 本机打包时它才跑得起来）。
 STRIP=${STRIP:-}
 pick_strip() {
   local c
-  for c in "${STRIP:-}" "$PREB/bin/llvm-strip" \
+  for c in "${STRIP:-}" \
            "$(command -v llvm-strip 2>/dev/null || true)" \
-           "$(command -v strip 2>/dev/null || true)"; do
-    [ -n "$c" ] && [ -x "$c" ] && { STRIP=$c; return 0; }
+           /usr/lib/llvm-*/bin/llvm-strip \
+           "$(command -v strip 2>/dev/null || true)" \
+           "$PREB/bin/llvm-strip"; do
+    [ -n "$c" ] && [ -x "$c" ] || continue
+    "$c" --version >/dev/null 2>&1 || continue
+    STRIP=$c; return 0
   done
   return 1
 }
 
 strip_host_elfs() {  # $@=候选文件
-  local f n=0 bad=0
+  local f n=0 bad=0 first=
   if ! pick_strip; then
     echo "  没有可用的 strip，跳过（包会偏大）"
     return 0
@@ -133,10 +139,19 @@ strip_host_elfs() {  # $@=候选文件
     [ -f "$f" ] && [ ! -L "$f" ] || continue
     is_elf "$f"       || continue
     [ "$(elf_machine "$f")" = aarch64 ] || continue
-    if "$STRIP" --strip-unneeded "$f" 2>/dev/null; then n=$((n + 1)); else bad=$((bad + 1)); fi
+    if "$STRIP" --strip-unneeded "$f" 2>/tmp/.makedk-strip.$$; then
+      n=$((n + 1))
+    else
+      bad=$((bad + 1))
+      [ -n "$first" ] || first=$(head -1 /tmp/.makedk-strip.$$ 2>/dev/null || true)
+    fi
   done
+  rm -f "/tmp/.makedk-strip.$$"
   echo "  strip $n 个 aarch64 ELF（$STRIP）"
-  [ "$bad" = 0 ] || echo "  [注意] $bad 个未能 strip（$STRIP 可能不支持 aarch64）"
+  if [ "$bad" != 0 ]; then
+    echo "  [注意] $bad 个未能 strip：${first:-无输出}"
+    echo "         $STRIP 多半不支持 aarch64，换宿主 llvm-strip 或加 STRIP=<路径>"
+  fi
 }
 
 # ---------------------------------------------------------------- 0) 复制骨架

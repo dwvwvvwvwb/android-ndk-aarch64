@@ -1,5 +1,14 @@
 # 变更记录
 
+## 2026-12-09（修 makedk 的 strip 一个都没生效）
+
+- `pick_strip` 原来只看「有执行位」：包内 `PREB/bin/llvm-strip` 是 aarch64 ELF，
+  在 x86_64 上 exec 直接 `ENOEXEC`，于是所有 `strip` 静默失败、包照样带 debug_info。
+  现在候选必须 `--version` 真跑通；顺序改为宿主 `llvm-strip`（跨架构）优先，
+  并补 `/usr/lib/llvm-*/bin/llvm-strip`；包内那份排到最后（aarch64 本机打包才用得上）
+- strip 失败时打印第一条错误，不再只说「可能不支持 aarch64」
+- `makedk-smoke` 49 → 51
+
 ## 2026-12-08（钉住 target triple、清掉 -g，makedk 补 strip）
 
 发出去的包里 `clang-19` 是 `with debug_info, not stripped`，`clang --version`

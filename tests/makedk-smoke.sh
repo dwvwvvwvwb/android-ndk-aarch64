@@ -158,6 +158,17 @@ check "lib/clang 资源目录保留"          "[ -d \"$PREB/lib/clang/19\" ]"
 check "builtins .a 保留"                "[ -f \"$PREB/lib/clang/19/lib/linux/libclang_rt.builtins-aarch64-android.a\" ]"
 check "sysroot 里的 x86_64 目标库未误删" "[ -f \"$PREB/sysroot/usr/lib/x86_64-linux-android/libc.so\" ]"
 
+say "strip 工具选择：包内 llvm-strip 在 x86_64 上跑不起来"
+# 真机上就是这样：PREB/bin/llvm-strip 是 aarch64 ELF，有执行位、exec 直接 ENOEXEC。
+# 只看 [ -x ] 会选中它，然后所有 strip 静默失败 —— 包就这么带着 debug_info 出去了。
+cp -a "$NDK" "$WORK/ndk2"
+BADSTRIP=$WORK/ndk2/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip
+printf '#!/bin/sh\nexit 126\n' > "$BADSTRIP"; chmod +x "$BADSTRIP"
+( cd "$ROOT" && env -u STRIP PACKAGE=0 scripts/makedk.sh "$WORK/ndk2" "$LLVM" "$WORK/out2" \
+    > "$WORK/log3.txt" 2>&1 ) || true
+check "没有选中包内那个 llvm-strip"     "! grep -q 'linux-x86_64/bin/llvm-strip）' \"$WORK/log3.txt\""
+check "strip 行打印了实际用的工具"      "grep -q 'strip [0-9]* 个 aarch64 ELF（' \"$WORK/log3.txt\""
+
 say "宿主识别"
 check "linux-aarch64 软链存在"          "[ -L \"$OUT/toolchains/llvm/prebuilt/linux-aarch64\" ]"
 check "python3 是转发 shim"             "grep -q 'exec python3' \"$PREB/python3/bin/python3\""
