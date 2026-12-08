@@ -112,6 +112,16 @@ text(os.path.join(llvm, "lib/clang/19/include/stddef.h"), "/* fake */\n")
 PY
 
 say "跑 makedk.sh（PACKAGE=0，不打 tar）"
+# 假 strip：假 ELF 只有 64 字节头，真 strip 会拒绝。这里只验证「对谁调用、
+# 跳过谁」——真 strip 的行为在真机上才有意义。
+cat > "$WORK/fakestrip" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >> "$STRIP_LOG"
+exit 0
+EOF
+chmod +x "$WORK/fakestrip"
+export STRIP="$WORK/fakestrip" STRIP_LOG="$WORK/strip.log"
+: > "$STRIP_LOG"
 ( cd "$ROOT" && PACKAGE=0 LLVM_COMMIT=c77a450 \
     PROFILE=llvm-profdata-r28b-c77a450.profdata PGO_TRAIN_HOST=aarch64/Termux \
     scripts/makedk.sh "$NDK" "$LLVM" "$OUT" > "$WORK/log.txt" 2>&1 ) \
@@ -138,6 +148,12 @@ check "opt / llvm-tblgen 已剔除"        "[ ! -e \"$PREB/bin/opt\" ] && [ ! -e
 say "lib 与目标侧内容"
 check "lib/libLLVM.so 已删"             "[ ! -e \"$PREB/lib/libLLVM.so\" ]"
 check "lib/libc++.so 已删"              "[ ! -e \"$PREB/lib/libc++.so\" ]"
+
+say "strip"
+check "aarch64 宿主工具被 strip"        "grep -q 'bin/clang' \"$STRIP_LOG\""
+check "符号链接不 strip（clang++）"     "! grep -q 'bin/clang++$' \"$STRIP_LOG\""
+check "非 ELF 不 strip（目标侧 .a）"    "! grep -q 'libclang_rt' \"$STRIP_LOG\""
+check "sysroot 里的目标 ELF 不 strip"   "! grep -q 'sysroot' \"$STRIP_LOG\""
 check "lib/clang 资源目录保留"          "[ -d \"$PREB/lib/clang/19\" ]"
 check "builtins .a 保留"                "[ -f \"$PREB/lib/clang/19/lib/linux/libclang_rt.builtins-aarch64-android.a\" ]"
 check "sysroot 里的 x86_64 目标库未误删" "[ -f \"$PREB/sysroot/usr/lib/x86_64-linux-android/libc.so\" ]"

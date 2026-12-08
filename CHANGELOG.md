@@ -1,5 +1,25 @@
 # 变更记录
 
+## 2026-12-08（钉住 target triple、清掉 -g，makedk 补 strip）
+
+发出去的包里 `clang-19` 是 `with debug_info, not stripped`，`clang --version`
+显示 `Target: unknown`。三件事分开修：
+
+1. **`-g` 从哪来**：CMake 用宿主 shell 的 `CFLAGS`/`CXXFLAGS` 初始化
+   `CMAKE_C_FLAGS`/`CMAKE_CXX_FLAGS`，环境里带 `-g` 就会一路进最终构建。
+   `-O2` 会被后面的 `-O3` 顶掉，`-g` 没有对应关闭项，于是二进制作大两三倍。
+   训练、自举、最终三处现在都显式传 `-g0`。
+2. **`Target: unknown`**：最终构建在 x86_64 上交叉到 aarch64，host 后端（X86）
+   不在 `TARGETS` 里，LLVM 判定「本机后端没编」就把 `LLVM_DEFAULT_TARGET_TRIPLE`
+   置空。显式传 `LLVM_HOST_TRIPLE` / `LLVM_DEFAULT_TARGET_TRIPLE`（默认
+   `$TARGET_TRIPLE`，两段式自动补成 `aarch64-unknown-linux-musl`）。
+3. **makedk 从来不 strip**：install 产物原样进包。新增 `strip_host_elfs`
+   （优先包内 `llvm-strip`，其次系统 `strip`），第 6 步自检拒绝带 `debug_info`
+   的宿主工具，`verify.sh` 拒绝 `Target: unknown`。
+
+- `pgo-smoke` 89 → 93（`-g0` 三处、两个 triple）
+- `makedk-smoke` 45 → 49（只 strip aarch64 ELF，跳过链接与目标侧内容）
+
 ## 2026-12-07（发布说明的 CDDA 语料补上 curses 档）
 
 上一条补了自举，CDDA 还是写成「tiles + android 两档」。实际跑的是三档，`curses`

@@ -63,6 +63,14 @@ VER=
 if [ "$CAN_EXEC" = 1 ]; then
   "$BIN/clang" --version | head -2
   VER=$("$BIN/clang" --version | head -1)
+  # 交叉构建时 host 后端不在 LLVM_TARGETS_TO_BUILD 里，LLVM 会把
+  # LLVM_DEFAULT_TARGET_TRIPLE 置空，clang 报 "Target: unknown"：
+  # 不显式 --target 时的行为就依赖运行时探测，CMake/构建系统会踩坑。
+  TV=$("$BIN/clang" --version | sed -n 's/^Target: *//p' | head -1)
+  case ${TV:-unknown} in
+    ""|unknown) die "clang 的默认 target 是空的（Target: unknown）——构建时没设 LLVM_DEFAULT_TARGET_TRIPLE（pgo.sh 已修，见 docs/pgo-bolt.md）" ;;
+  esac
+  echo "  默认 target: $TV"
 else
   # 宿主跑不了 aarch64 二进制时，别去 grep 二进制里的版本串：
   # clang 的 --version 是运行时把 "clang version " 和 "19.1.7" 两个常量拼起来的，

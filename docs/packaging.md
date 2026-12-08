@@ -48,7 +48,10 @@ PGO 构建请显式传后三项；不传时 `BUILD-INFO.txt` 会写「未记录 
    `ld64.lld`、`lld-link`、`wasm-ld`、`llvm-strip`、`llvm-addr2line`——
    LLVM 的 install 规则大部分会给，但漏一个就够呛，所以做成幂等的 `ensure_link`。
    顺手删掉没编进来的组件残留包装（`clang-tidy.sh`、`lldb.sh` 等），免得报
-   「找不到 clang-tidy」这种莫名其妙的错。
+   「找不到 clang-tidy」这种莫名其妙的错。**然后统一 `strip --strip-unneeded`**：
+   `ninja install` 不会 strip，带 debug_info 的 clang 有三四百 MB，tar.xz 跟着
+   大近一倍，运行时完全用不上。第 6 步自检会拒绝带 `debug_info` 的宿主工具，
+   strip 失败（工具不支持 aarch64）时直接报错而不是闷头出个胖包。
 5. **覆盖 `lib/`**，删掉**顶层**的 ELF：`libc++.so`、`libLLVM.so` 这些是 x86_64
    宿主运行库，在 aarch64 上加载不了，而宿主工具是静态链接，用不到它们。
    `sysroot/` 和 `lib/clang/` 里是目标侧内容（各 ABI 的 sysroot、运行时、builtins），

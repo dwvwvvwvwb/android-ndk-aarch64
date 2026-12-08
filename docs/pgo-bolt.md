@@ -145,6 +145,12 @@ scripts/pgo.sh prune
 CMake 会把 `LLVM_DEFAULT_TARGET_TRIPLE` 置空、`clang --version` 报
 `Target: unknown`，连 host 语料都编不了。`pgo.sh` 会自动补，`TRAIN_TARGETS` 可覆盖。
 
+**最终构建也会踩同一个坑**：它在 x86_64 上交叉到 aarch64，host 后端（X86）不在
+`TARGETS` 里，LLVM 同样判定「本机后端没编」而置空。`pgo.sh` 现在显式传
+`-DLLVM_HOST_TRIPLE` / `-DLLVM_DEFAULT_TARGET_TRIPLE`（默认取 `$TARGET_TRIPLE`，
+即 `aarch64-unknown-linux-musl`），产物的 `clang --version` 才不会报
+`Target: unknown`；`verify.sh` 在 aarch64 上也会拦这一条。
+
 自举（`--with-llvm-bootstrap`）也跟随 `TARGETS`：它编的是 LLVM 源码里的哪些后端，
 也就决定会跑插桩 clang 的哪部分后端代码。采一堆最终产物里没有的后端，profile
 只会白占体积。`BOOTSTRAP_TARGETS` 可单独覆盖。
@@ -274,7 +280,7 @@ JOBS=4 scripts/pgo.sh round            # 产 pgo-work/profdata/round-1.profdata
 PROFILE_FROM=/path/to/round-1.profdata scripts/pgo.sh build
 ```
 
-拷 profile 之前，PC 上要满足三件「一致」的事，否则计数会被**静默**丢掉（不报错，
+拷 profile 之前，PC 上要满足四件「一致」的事，否则计数会被**静默**丢掉（不报错，
 只是优化等级退化成没有 profile）：
 
 | 要一致的东西 | 怎么确认 | 为什么 |
@@ -282,6 +288,11 @@ PROFILE_FROM=/path/to/round-1.profdata scripts/pgo.sh build
 | LLVM 源码 commit | 两边 `git -C <llvm-project> rev-parse HEAD` | PGO 按函数 CFG 的哈希对齐，源码变了哈希就变 |
 | 源码**绝对路径** | 见下 | 内部链接（`static`/匿名命名空间）函数的 profile 名带源码路径，如 `/root/llvm-project/llvm/lib/Target/AArch64/MCTargetDesc/AArch64ELFStreamer.cpp;_ZN12_GLOBAL__N_...`。路径不同这些条目对不上 |
 | `LLVM_ENABLE_ASSERTIONS` | 两边都 `OFF`（`pgo.sh` 已在训练/自举/最终三处显式写死） | assert 会改 CFG |
+| 优化级别与调试信息 | 两边 `-O3 -DNDEBUG -g0` | `-O2`/`-O3` 的内联与循环变换不同，CFG 就不同；`-g` 本身不改 CFG，但会让二进制作大两三倍，且是「构建被环境污染」的信号 |
+
+最后一项有个坑：CMake 会用宿主 shell 的 `CFLAGS`/`CXXFLAGS` 初始化
+`CMAKE_C_FLAGS`/`CMAKE_CXX_FLAGS`，`-g` 就这么进来的。`pgo.sh` 现在在训练、
+自举、最终三处都显式传 `-g0`，不再依赖环境干净。
 
 第二条最容易被忽略：在手机上确认一下 profile 里记的路径
 

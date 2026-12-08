@@ -106,6 +106,39 @@ rm_x86_64_elfs() {
 
 list_dir() { ( cd "$1" 2>/dev/null && ls -A ) | sort; }
 
+# 宿主工具在 install 时不 strip（CMake 的 install 规则不 strip），带 debug_info
+# 的 clang 三四百 MB，tar.xz 跟着大近一倍，运行时却一点用不上。这里对骨架里
+# 的宿主 ELF 统一瘦身。
+#
+# 优先用包内自带的 llvm-strip（aarch64、静态），其次系统 strip；两者都失败就
+# 明确报出来，不要静默出一个胖包。
+STRIP=${STRIP:-}
+pick_strip() {
+  local c
+  for c in "${STRIP:-}" "$PREB/bin/llvm-strip" \
+           "$(command -v llvm-strip 2>/dev/null || true)" \
+           "$(command -v strip 2>/dev/null || true)"; do
+    [ -n "$c" ] && [ -x "$c" ] && { STRIP=$c; return 0; }
+  done
+  return 1
+}
+
+strip_host_elfs() {  # $@=候选文件
+  local f n=0 bad=0
+  if ! pick_strip; then
+    echo "  没有可用的 strip，跳过（包会偏大）"
+    return 0
+  fi
+  for f in "$@"; do
+    [ -f "$f" ] && [ ! -L "$f" ] || continue
+    is_elf "$f"       || continue
+    [ "$(elf_machine "$f")" = aarch64 ] || continue
+    if "$STRIP" --strip-unneeded "$f" 2>/dev/null; then n=$((n + 1)); else bad=$((bad + 1)); fi
+  done
+  echo "  strip $n 个 aarch64 ELF（$STRIP）"
+  [ "$bad" = 0 ] || echo "  [注意] $bad 个未能 strip（$STRIP 可能不支持 aarch64）"
+}
+
 # ---------------------------------------------------------------- 0) 复制骨架
 
 say "0) 复制官方骨架到 $DST"
@@ -165,6 +198,9 @@ if [ "$STRIP_EXTRA" = "1" ]; then
   done
 fi
 
+# shellcheck disable=SC2086
+strip_host_elfs bin/*
+
 # ---------------------------------------------------------------- 3) lib
 
 say "3) 覆盖 lib/ 并删除宿主侧共享库（sysroot、lib/clang 里的目标侧内容不动）"
@@ -176,6 +212,8 @@ rm_x86_64_elfs lib/*          # 只查顶层：libc++.so / libLLVM.so 这类宿�
 find lib -maxdepth 1 -xtype l -delete
 rm -rf lib/liblldb* lib/libear lib/libscanbuild lib/python3.* 2>/dev/null || true
 [ -d lib/clang ] || echo "  警告: lib/clang 不存在，clang 找不到资源目录" >&2
+# shellcheck disable=SC2086
+strip_host_elfs lib/*          # 顶层若有 aarch64 .so（如 libLLVM）一并瘦身
 
 # ---------------------------------------------------------------- 4) 宿主识别
 
@@ -235,7 +273,7 @@ fi
 
 # ---------------------------------------------------------------- 6) 自检
 
-say "6) 自检：宿主工具必须全是 aarch64 且静态链接"
+say "6) 自检：宿主工具必须全是 aarch64、静态链接、且已 strip"
 BAD=0
 for f in bin/*; do
   [ -f "$f" ] && [ ! -L "$f" ] || continue
@@ -245,6 +283,11 @@ for f in bin/*; do
   fi
   if is_dynamic "$f"; then
     echo "  动态链接: $f（缺 aarch64 运行库会跑不起来）" >&2; BAD=1
+  fi
+  # 未 strip 的 clang 带整套 debug_info，包大一倍、运行时一点用不上。
+  # 第 2 步 strip 失败（工具不支持 aarch64）时这里会兜住。
+  if file "$f" 2>/dev/null | grep -q 'with debug_info'; then
+    echo "  未 strip（带 debug_info）: $f" >&2; BAD=1
   fi
 done
 [ "$BAD" = 0 ] || die "第 6 步自检失败"

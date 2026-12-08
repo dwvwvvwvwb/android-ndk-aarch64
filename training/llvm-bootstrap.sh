@@ -94,6 +94,9 @@ fi
 # lld 也是插桩的（如果 PATH 里有），链接动作同样会写 profile，算白送的训练量。
 cmd=(cmake -G Ninja -S "$LLVM_SRC/llvm" -B "$OUT"
   -DCMAKE_BUILD_TYPE=Release
+  # 显式清掉宿主环境继承的 CFLAGS/CXXFLAGS：shell 里若有 `-g`，每个 TU 都会带
+  # 一整套 debug_info，自举这一遍白写几十 GB，对 profile 精度毫无帮助。
+  -DCMAKE_C_FLAGS=-g0 -DCMAKE_CXX_FLAGS=-g0
   -DCMAKE_C_COMPILER="$CLANG" -DCMAKE_CXX_COMPILER="$CLANGXX"
   -DLLVM_ENABLE_PROJECTS=clang
   -DLLVM_TARGETS_TO_BUILD="$TARGETS"

@@ -230,6 +230,26 @@ lto_cmake() {
 }
 
 lto_on() { [ "$(lto_cmake)" != OFF ]; }
+
+# 最终构建是交叉编译：host 是 x86_64，LLVM_TARGETS_TO_BUILD 里只有 AArch64/ARM，
+# 于是 LLVM 的 CMake 认为「host 架构的后端都没编」，把 LLVM_DEFAULT_TARGET_TRIPLE
+# 置空 —— 产物 clang --version 就报 `Target: unknown`，不显式 --target 时行为
+# 依赖宿主探测。显式给 host/default 两个 triple 就能钉死，且不改变交叉编译本身：
+# 真正编目标代码时 CMAKE_CXX_COMPILER_TARGET 仍然是 $TARGET_TRIPLE。
+#
+# 两段式 triple（aarch64-linux-musl）补成三段，LLVM 的 Triple 解析才稳定。
+triple_norm() {
+  case $1 in
+    *-linux-*)
+      case $1 in
+        *-*-linux-*) printf '%s\n' "$1" ;;   # 已经是 arch-vendor-linux-env
+        *) printf '%s\n' "$(printf '%s' "$1" | sed -E 's/^([^-]+)-linux-(.*)$/\1-unknown-linux-\2/')" ;;
+      esac
+      ;;
+    *) printf '%s\n' "$1" ;;
+  esac
+}
+
 run() {
   if [ "$DRY" = 1 ]; then printf '  $ %s\n' "$*"; else "$@"; fi
 }
@@ -519,12 +539,14 @@ train_build() {  # $1=轮次
   # （动态链接 LLVM）时才把它拼进编译标志，我们静态构建（BUILD_SHARED_LIBS=OFF）
   # 不生效。也正因如此，我们自己传的这份不会和上游自动追加的那份撞车 ——
   # 该选项只能出现一次，重复会报 "may only occur zero or one times!"。
-  local vp=()
+  # 同最终构建：显式设 CFLAGS/CXXFLAGS，既带 value-profile 计数器，也用 -g0
+  # 清掉宿主环境里继承的 -g。插桩版带 debug_info 只会让每个 TU 更大、链接更慢，
+  # 对 profile 精度没有任何好处。
+  local vpf="-g0"
   if [ -n "${VP_COUNTERS-8}" ]; then
-    local vpf="-Xclang -mllvm -Xclang -vp-counters-per-site=${VP_COUNTERS-8}"
-    vp+=("-DCMAKE_C_FLAGS=$vpf")
-    vp+=("-DCMAKE_CXX_FLAGS=$vpf")
+    vpf="$vpf -Xclang -mllvm -Xclang -vp-counters-per-site=${VP_COUNTERS-8}"
   fi
+  local vp=("-DCMAKE_C_FLAGS=$vpf" "-DCMAKE_CXX_FLAGS=$vpf")
   # 插桩构建故意不开 LTO：它只要跑得动、能产 profile，LTO 会让它慢一倍、内存翻倍。
   # profile 是编译期按模块采的，与链接期的 LTO 无关，所以最终构建开 Thin 不影响它。
   run_log train-config cmake -G Ninja -S "$LLVM_SRC/llvm" -B "$b" \
@@ -896,16 +918,25 @@ final_build() {
   # 能力不同，仍会有少量函数 CFG 不同、被报 hash mismatch。这些警告多数是
   # 「up to 0 count discarded」（训练时根本没执行过），属于噪音，不影响正确性。
   # PGO_WARN_MISMATCH=0 可以关掉，但不建议默认关。
-  local extra=""
-  [ -n "${GCC_TOOLCHAIN:-}" ] && extra="--gcc-toolchain=$GCC_TOOLCHAIN"
+  local extra="-g0"
+  if [ -n "${GCC_TOOLCHAIN:-}" ]; then extra="$extra --gcc-toolchain=$GCC_TOOLCHAIN"; fi
   if [ "${PGO_WARN_MISMATCH-1}" = 0 ]; then
-    extra="${extra:+$extra }-Wno-backend-plugin"
+    extra="$extra -Wno-backend-plugin"
   fi
-  local tc=()
-  if [ -n "$extra" ]; then
-    tc+=("-DCMAKE_C_FLAGS=$extra")
-    tc+=("-DCMAKE_CXX_FLAGS=$extra")
-  fi
+  # 一定要**显式**设 CMAKE_C_FLAGS / CMAKE_CXX_FLAGS：CMake 会用环境里的
+  # CFLAGS/CXXFLAGS 初始化这两个变量，宿主 shell 里的 `-O2 -g` 就这样混进
+  # 最终构建。生成的命令是 `$CXX_FLAGS $CXX_FLAGS_RELEASE`，所以 -O2 会被
+  # 后面的 -O3 顶掉，但 -g 没有对应的关闭项 —— 二进制带着整套 debug_info
+  # 出来（未 strip 的 clang 三四百 MB），makedk 的包里也跟着胖。
+  # 显式给 -g0，既清了继承，也保证任何一路都不留调试信息。
+  local tc=("-DCMAKE_C_FLAGS=$extra" "-DCMAKE_CXX_FLAGS=$extra")
+
+  # 交叉构建时 host 是 x86_64，而 TARGETS 只有 AArch64/ARM —— LLVM 的 CMake
+  # 判定「本机后端一个都没编」，把 LLVM_DEFAULT_TARGET_TRIPLE 置空，产物
+  # clang --version 就报 `Target: unknown`。显式钉死这两个变量，同时不影响
+  # 交叉：真正编目标代码仍走 CMAKE_CXX_COMPILER_TARGET=$TARGET_TRIPLE。
+  local host3
+  host3=${LLVM_HOST_TRIPLE:-$(triple_norm "$TARGET_TRIPLE")}
   # LTO：官方 NDK 的 +lto 就是 LLVM_ENABLE_LTO=Thin。ThinLTO 的 backend 在链接
   # 期并行跑，单个 clang 二进制（静态链全部 LLVM 库）在 8 GB 机器上全核并行会
   # 被 OOM 杀掉，所以把并行度压到 min(JOBS/2, 4)，可用 LTO_LINK_JOBS 覆盖。
@@ -936,6 +967,7 @@ final_build() {
     -DLLVM_TABLEGEN="$TBLGEN" -DCLANG_TABLEGEN="$CTBLGEN" \
     -DLLVM_ENABLE_PROJECTS="clang;lld" \
     -DLLVM_TARGETS_TO_BUILD="$TARGETS" \
+    -DLLVM_HOST_TRIPLE="$host3" -DLLVM_DEFAULT_TARGET_TRIPLE="$host3" \
     -DBUILD_SHARED_LIBS=OFF -DLLVM_ENABLE_LTO="$lto" -DLLVM_ENABLE_PIC=OFF \
     ${lto_opts[@]+"${lto_opts[@]}"} \
     -DLLVM_ENABLE_ZLIB=OFF -DLLVM_ENABLE_ZSTD=OFF -DLLVM_ENABLE_LIBXML2=OFF \

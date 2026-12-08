@@ -255,8 +255,19 @@ check "只装 toolchain（不装 libLLVM*.a）"          "grep -q 'LLVM_INSTALL_
 check "有 install 产物"                          "[ -x \"$WORK/llvm-install-pgo/bin/clang\" ]"
 # --gcc-toolchain 必须同时给 C 和 CXX：CMake 的 CMakeTestCCompiler 用 C 编译器
 # 做第一次链接探测，只给 CXX 会报 crtbeginT.o / -lgcc 找不到，project() 直接失败。
-check "C 编译器带 --gcc-toolchain"                "grep -q 'CMAKE_C_FLAGS=--gcc-toolchain=' \"$FAKE_LOG\""
-check "CXX 编译器带 --gcc-toolchain"              "grep -q 'CMAKE_CXX_FLAGS=--gcc-toolchain=' \"$FAKE_LOG\""
+check "C 编译器带 --gcc-toolchain"                "grep -q 'CMAKE_C_FLAGS=-g0 --gcc-toolchain=' \"$FAKE_LOG\""
+check "CXX 编译器带 --gcc-toolchain"              "grep -q 'CMAKE_CXX_FLAGS=-g0 --gcc-toolchain=' \"$FAKE_LOG\""
+# 宿主 shell 里的 -g 会被 CMake 吸收进 CFLAGS，最终 clang 带整套 debug_info，
+# 包大一倍、运行无收益。显式 -g0 兜住；训练构建同样不能漏。
+check "最终构建 C/CXX 显式 -g0（不继承环境 -g）" \
+  "[ \"\$(grep -c 'CMAKE_CXX_FLAGS=-g0' \"$FAKE_LOG\")\" -ge 1 ] && \
+   [ \"\$(grep -c 'CMAKE_C_FLAGS=-g0' \"$FAKE_LOG\")\" -ge 1 ]"
+check "训练构建 C/CXX 也带 -g0" \
+  "[ \"\$(grep -c 'CMAKE_CXX_FLAGS=-g0 -Xclang' \"$FAKE_LOG\")\" = 1 ]"
+# 交叉构建时 host(x86_64) 后端不在 TARGETS 里，LLVM 会把默认 target 置空，
+# 产物 clang 报 Target: unknown。两个 triple 必须显式钉住。
+check "最终构建钉住 LLVM_HOST_TRIPLE"            "grep -q 'LLVM_HOST_TRIPLE=aarch64-unknown-linux-musl' \"$FAKE_LOG\""
+check "最终构建钉住 LLVM_DEFAULT_TARGET_TRIPLE"  "grep -q 'LLVM_DEFAULT_TARGET_TRIPLE=aarch64-unknown-linux-musl' \"$FAKE_LOG\""
 # IR PGO 的 CFG 哈希由边结构/select/间接调用/边数决定，训练与最终优化级别不一致
 # 会让整个函数的计数被丢弃（hash mismatch）。训练与最终必须都是 -O3 -DNDEBUG。
 check "训练与最终用同一套优化级别（-O3 -DNDEBUG 各一次）" \
