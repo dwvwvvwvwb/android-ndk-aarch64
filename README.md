@@ -9,28 +9,28 @@ qemu 模拟。
 
 ```
 Android NDK r28b (28.1.13356709)
-clang 19.0.0 · lld · 静态 aarch64-musl 宿主工具
+clang 19.1.7 · lld · 静态 aarch64-musl 宿主工具
 ```
 
 ## 现状
 
 | 项目 | 状态 |
 | --- | --- |
-| 宿主工具替换 + 打包脚本 | 可用；`tests/makedk-smoke.sh` 38 项断言离线全过 |
-| 实际出包 | r28b 用早期版本脚本出过一次，**偏瘦**（见「已知限制」） |
-| clang 版本串 / 目标 ABI | 已验证（旧包） |
-| CMake 工具链（arm64 PIE） | 已验证（旧包；CDDA 安卓包就是用它编的） |
-| `ndk-build`（`libhello.so` + `libc++_shared.so`） | 已验证（旧包） |
-| 性能 | 比官方 clang 慢约 25%（构建耗时体感，未做基准），无 PGO/BOLT |
+| 宿主工具替换 + 打包脚本 | 可用；`tests/makedk-smoke.sh` 51 项、`tests/pgo-smoke.sh` 93 项断言离线全过 |
+| 实际出包 | `r28b-aarch64.2` 已发布：Release（`-O3`）+ ThinLTO + IR PGO，`-g0`，打包时 strip |
+| clang 版本串 / 目标 ABI | 已验证（真机 `verify.sh` 不加 `--quick` 全过） |
+| CMake 工具链（arm64 PIE） | 已验证（CDDA 安卓包就是用它编的） |
+| `ndk-build`（`libhello.so` + `libc++_shared.so`） | 已验证 |
+| 性能 | 同机对比 lzhiyong 的 clang 21：普通 TU 慢 1~3%，模板密集的巨型 TU 慢约 20%，全量构建约慢 10 分钟，详见 [RELEASE-NOTES](RELEASE-NOTES.md#性能) |
 | LLVM 版本 | 用 upstream `llvmorg-19.1.7`；官方 r28b 是 Android fork `clang-r530567d`（版本串仍写 19.0.0）。功能兼容，版本串不同 |
-| PGO | 脚本已就绪，可续跑；跨架构会丢掉部分热函数（Sema/SCEV 一类），要 100% 匹配需在 aarch64 上训练 |
-| BOLT | 有 `scripts/bolt.sh`，但静态 musl 二进制能否被 BOLT 处理未定，先 `probe` |
+| PGO | 已用于发布包：四路语料（合成 C++ / LLVM 自举 / SDL3 / CDDA），profile 随包发布，可按 [docs/pgo-bolt.md](docs/pgo-bolt.md) 复现 |
+| BOLT | 未采用：upstream BOLT 在 AArch64 上不支持 instrumentation、也无 LBR，采不到 profile |
 | lldb / clangd / clang-tidy / bolt | 不包含（只编了 clang + lld） |
-| **发布产物** | **暂无**。仓库里没有 Release，也没有 tar.xz |
+| **发布产物** | **`r28b-aarch64.2`**：`android-ndk-r28b-aarch64.tar.xz` + `.sha256` + `llvm-profdata-r28b-cd708029e0b2.tar.xz` |
 
-> ⚠️ 本仓库目前**不提供下载**。想要二进制，请按下面的「自己构建」走一遍，
-> 或等正式发布。之前的 README 写了 `tar -xf android-ndk-r28b-aarch64.tar.xz`，
-> 但那个包从来没有公开过，容易让人误以为下载坏了。
+> 二进制只挂在 GitHub Release 上，仓库不存。下载地址见
+> [Releases](https://github.com/dwvwvvwvwb/android-ndk-aarch64/releases)。
+> 想自己出包的话走下面的「自己构建」。
 
 每个包在打包时会自动生成两个文件，别删：
 

@@ -1,5 +1,15 @@
 # 变更记录
 
+## 2026-12-10（发布说明改写为 r28b-aarch64.2）
+
+- `RELEASE-NOTES.md` 按实际发布的包重写：新增「相对 .1 的变化」（triple、`-g0`、
+  真正 strip、PGO 信息并入），新增「性能」一节，写入同机对比 lzhiyong clang 21 的
+  TU 级数据；BOLT 那条从「未定」改成「AArch64 无 instrumentation/LBR，采不到 profile」
+- `README.md`「现状」表同步：发布产物、性能、PGO、BOLT 四行不再是旧状态，
+  「不提供下载」的警告块改为指向 Release
+- `docs/release.md` 的 tag 例子改成 `TAG=r28b-aarch64.<序号>`，发布前要核对的数据
+  清单补全（mismatch 计数、性能表、解包体积）
+
 ## 2026-12-09（修 makedk 的 strip 一个都没生效）
 
 - `pick_strip` 原来只看「有执行位」：包内 `PREB/bin/llvm-strip` 是 aarch64 ELF，

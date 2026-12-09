@@ -83,19 +83,26 @@ profile 只覆盖前端。
   但要和 profile 文件名一致）；
 - 安装、PGO、已知限制、校验四节里凡是 `<commit>` 的地方。
 
-数据类内容（mismatch 条数、包大小）按本次 `pgo.sh build` 的日志更新，别沿用上一次。
+数据类内容按本次 `pgo.sh build` / `makedk.sh` 的日志更新，别沿用上一次：
+
+- 「关于 PGO」里的 mismatch 条数与丢弃计数；
+- 「性能」表：同机同 TU 的耗时与峰值 RSS（lzhiyong 的 r29 那份要不要重测，取决于
+  clang 21 有没有换过版本）；
+- 解包体积与 tar.xz 体积（strip 前后差得多，别抄旧值）。
 
 ## 4. 打 tag 并发布
 
-tag 带架构：`r28b-aarch64.1`，和官方 `r28b` 区分。
+tag 带架构：`r28b-aarch64.<序号>`（当前 `.2`），和官方 `r28b` 区分。
 
 ```bash
-git add RELEASE-NOTES.md
-git commit -m "发布说明：r28b-aarch64.1"
-git tag -a r28b-aarch64.1 -m "NDK r28b aarch64 宿主，IR PGO"
+TAG=r28b-aarch64.2      # 每次发布递增
+
+git add RELEASE-NOTES.md README.md
+git commit -m "发布说明：$TAG"
+git tag -a "$TAG" -m "NDK r28b aarch64 宿主，IR PGO"
 git push origin master --tags
 
-gh release create r28b-aarch64.1 \
+gh release create "$TAG" \
   out/android-ndk-r28b-aarch64.tar.xz \
   out/android-ndk-r28b-aarch64.tar.xz.sha256 \
   out/llvm-profdata-r28b-$C.tar.xz \

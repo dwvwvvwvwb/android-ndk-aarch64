@@ -1,5 +1,7 @@
 # Android NDK r28b · aarch64 宿主 · PGO
 
+本页对应 **`r28b-aarch64.2`**（替换 `.1`）。
+
 在 aarch64 Linux 上原生运行的 Android NDK。宿主工具（clang / lld / llvm-\*）是
 静态链接的 aarch64-musl 二进制，目标侧（sysroot、libc++、compiler-rt、CMake 脚本、
 ndk-build）原样取自 Google 官方包。面向 Termux、proot 容器、aarch64 服务器和
@@ -10,9 +12,27 @@ root 真机，不需要 x86_64 PC，也不需要 qemu。
 | 基线 | Android NDK r28b（`Pkg.Revision = 28.1.13356709`） |
 | 宿主 | aarch64 Linux，静态链接 musl |
 | clang | 19.1.7（upstream `llvmorg-19.1.7`，非官方 Android fork） |
-| LLVM commit | `<填入 git -C ~/llvm-project rev-parse HEAD>` |
+| LLVM commit | `cd708029e0b2`（`llvmorg-19.1.7` 在该 tag 上的 commit） |
+| 构建配置 | Release（`-O3 -DNDEBUG`）+ ThinLTO + IR PGO，`-g0`，打包时 strip |
 | 构建方式 | IR PGO（语料：合成 C++ + LLVM 自举 + SDL3 + CDDA curses/tiles/android） |
-| 包大小 | 约 337 MB（tar.xz） |
+| 解包体积 | 约 1.6 GB（上一版 2.0 GB） |
+| 包体积 | 见 Release 附件；strip 后比上一版小约两成 |
+
+## 相对 r28b-aarch64.1 的变化
+
+- **`Target: unknown` 修掉**：最终构建在 x86_64 上交叉到 aarch64 时，宿主后端不在
+  `TARGETS` 里，LLVM 会把 `LLVM_DEFAULT_TARGET_TRIPLE` 置空。现在显式传
+  `LLVM_HOST_TRIPLE` / `LLVM_DEFAULT_TARGET_TRIPLE`，`clang --version` 的目标三元组
+  恢复正常，`verify.sh` 也会拦下这个问题。
+- **去掉 `-g`**：CMake 会把宿主 shell 的 `CFLAGS`/`CXXFLAGS` 抄进
+  `CMAKE_C_FLAGS`/`CMAKE_CXX_FLAGS`，里面常带 `-g`，而 `-g` 没有对应的关闭项，
+  二进制因此大两三倍。训练、自举、最终三处现在都显式传 `-g0`。
+- **真的 strip 了**：`makedk.sh` 以前从不 strip；补上以后第 2 步会 strip 掉三十多个
+  aarch64 宿主 ELF，解包体积从 2.0 GB 降到 1.6 GB。`strip` 工具本身的选择也修了：
+  包内的 `llvm-strip` 是 aarch64 ELF，在 x86_64 上会 `ENOEXEC` 静默失败，现在候选
+  必须 `--version` 真跑通，且优先用宿主工具。
+- **发布说明不再单独出 PGO-INFO**：PGO 相关信息并入本页，`BUILD-INFO.txt` 仍照旧
+  记录 commit / profile 来源。
 
 ## 安装
 
@@ -27,6 +47,9 @@ $ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/clang --version
 `prebuilt/` 下目录名仍是 `linux-x86_64`（很多构建系统硬编码了这个 tag），旁边加了
 `linux-aarch64 -> linux-x86_64` 软链；`ndk_bin_common.sh` 打完补丁后 `HOST_TAG`
 会是 `linux-aarch64`，两条路径都能用。Gradle 的 `ndkVersion "28.1.13356709"` 直接匹配。
+
+用 [cdda-termux-builder](https://github.com/dwvwvvwvwb/cdda-termux-builder) 的话，
+`./cdda.sh setup`（默认就是 `--ndk r28b`）会自动下载并校验这一版。
 
 ## 关于 PGO
 
@@ -44,7 +67,7 @@ profile 拿到 x86_64 PC 上做最终构建。
 才会跑到**的代码几乎没有计数——而它们正是最终产出机器码质量的关键。所以自举虽慢
 （+60–90 min），不算可选项。
 
-- profile：`llvm-profdata-r28b-<commit>.tar.xz`（同页附件，54 MB → 约 15 MB）
+- profile：`llvm-profdata-r28b-cd708029e0b2.tar.xz`（同页附件，54 MB → 约 15 MB）
 - 复现最终构建：
 
   ```sh
@@ -62,6 +85,8 @@ profile 拿到 x86_64 PC 上做最终构建。
 
 跨宿主有损耗，这是预期内的：本次最终构建在 x86_64/musl 上做，而 profile 采自
 aarch64/bionic，`config.h` 的 `HAVE_*`、`__GLIBC__` 分支不同，部分函数 CFG 变了。
+本版沿用上一轮采集的 profile，没有重新训练；因为最终构建参数（target triple、
+`-g0`）变化，对不上的函数比上一版略多。
 
 | 范围 | 结果 |
 |---|---|
@@ -72,21 +97,44 @@ aarch64/bionic，`config.h` 的 `HAVE_*`、`__GLIBC__` 分支不同，部分函�
 
 前端 profile 丢只影响编译速度；后端保住了，生成的机器码质量不受影响。
 
+## 性能
+
+同一台 aarch64 设备、同一个编译单元、都禁掉 ccache、串行编译，对比
+[lzhiyong 的 r29](https://github.com/lzhiyong/termux-ndk)（clang 21）——两者都是
+静态 aarch64-musl，唯一变量是 clang 版本：
+
+| CDDA 的 TU | 本包（clang 19） | r29（clang 21） | 时间差 | 峰值 RSS |
+|---|---|---|---|---|
+| `mapgen.cpp` | 108.9 s / 1455 MB | 106.2 s / 1407 MB | +2.5% | +3% |
+| `item_factory.cpp` | 91.5 s / 1012 MB | 90.4 s / 951 MB | +1.3% | +6% |
+| `npctalk.cpp` | 126.0 s / 1904 MB | 105.5 s / 1366 MB | **+19.5%** | **+39%** |
+
+`npctalk` 这类「模板密集 + 巨型函数」的 TU 上差距最大，`-ftime-report` 拆开看是
+前端 +11%、LLVM IR 生成 +33%、Inliner +25%，而机器码生成反而快 19%。也就是**慢在
+编译期，不在代码质量**。全量构建（CDDA android）约慢 10 分钟（59:11 vs 49:09），
+由几十个这类 TU 累积而成，调构建参数救不回来。
+
+与 Google 官方 r28b（x86_64 宿主 clang）没有可比的数字：那份在 aarch64 上跑不起来，
+也就不可能同机同 TU 对比。
+
 ## 已知限制
 
 - **不含** `lldb`、`clangd`、`clang-tidy`、`bolt`（只编了 clang + lld）；
+- **没有 BOLT**：upstream BOLT 在 AArch64 上不支持 instrumentation，也没有 LBR，
+  采不到 profile。实测 MPKI 不低（imgui 23.4、newcharacter 37.5、item/map 40~43），
+  空间是有的，但缺少可用的采样路径，所以这项放弃；
 - **不含** `yasm`、`glslc` / `spirv-*`（官方包里的这些是 x86_64 二进制，已删除）；
   需要的话自行准备 aarch64 版本；
+- 宿主二进制**已 strip，不含 DWARF**，不能用它调试 clang 自身；
 - 包内二进制只能在 aarch64 上执行，x86_64 上跑 `verify.sh` 请加 `--quick`；
 - 与官方 r28b 的差异明细见包内 `MISSING-TOOLS.txt`（按 `bin/`、`prebuilt/`、
-  `shader-tools/` 分段）；
-- 未做与官方 clang 的性能基准对比。
+  `shader-tools/` 分段）。
 
 ## 校验
 
 ```sh
 sha256sum -c android-ndk-r28b-aarch64.tar.xz.sha256
-sha256sum -c llvm-profdata-r28b-<commit>.tar.xz.sha256
+sha256sum -c llvm-profdata-r28b-cd708029e0b2.tar.xz.sha256
 ```
 
 包内 `BUILD-INFO.txt` 记录 clang 版本串、LLVM commit、PGO 状态、profile 来源与
